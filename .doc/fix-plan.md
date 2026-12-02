@@ -1,0 +1,166 @@
+# Code review: findings and fix plan
+
+Review of `github.com/uaraven/seqs/v2`, covering logic errors, race conditions, concurrent behaviour and security.
+
+Notes on confidence:
+- Findings 1-2 were **reproduced** by running code.
+- Finding 3 is flagged by `go test -race`.
+- The rest come from reading the code.
+- Most bugs came over from v1. They are not regressions of the v2 rewrite.
+
+Every fix needs a **regression test**. The existing tests never run several matching workers at once, so run new tests with `go test -race -count=20`.
+
+Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
+
+---
+
+## High
+
+- [x] **1. `AnyMatch` / `AllMatch` deadlock when parallelism > 1** (`seq.go:237-270`)
+  - **Status:** fixed with a shared `atomic.Bool` and no channel. Regression tests: `TestProducerSeq_AnyMatchParallelNoDeadlock`, `TestProducerSeq_AllMatchParallelNoDeadlock`, `TestProducerSeq_AnyAllMatchEmpty` in `seq_test.go`.
+  - **Problem:** the collector reads `output` exactly once. A second matching worker blocks forever on `output <- true`, so `wg.Wait()` never returns. `AllMatch` is built on `AnyMatch`, so it hangs when two or more elements fail the test.
+  - **Repro:** `NewSeqFromSlice([]int{1,2,3,4,5,6,7,8}, 4).AnyMatch(func(int) bool { return true })` hangs.
+  - **Plan:**
+    1. Replace the channel and collector with a shared `found atomic.Bool`.
+    2. Each worker loops `for !found.Load()`, calls `Next()`, and on a match does `found.Store(true)` and returns.
+    3. After `wg.Wait()`, return `found.Load()`.
+  - **Tests:** parallel `AnyMatch` where every element matches. Parallel `AllMatch` where several elements fail. Both with a timeout, and with `-race`.
+
+- [x] **2. `Skip` is wrong in parallel** (`seq.go:165-191`)
+  - **Status:** fixed. A mutex lets one worker discard the first `count` elements in source order, and an `atomic.Bool` is re-checked after taking the lock so waiting workers do not skip again. Regression tests in `seq_test.go`: `TestProducerSeq_SkipParallelCount`, `TestProducerSeq_SkipParallelCountOperation`, `TestProducerSeq_SkipSequentialOrder`. Verified with 40 runs of `go test -race -count=5`, including the previously flaky `TestProducerSeq_Rest`.
+  - **Problem:** `skipped.Store(true)` runs before the skip loop finishes, so other workers return elements that should have been skipped.
+  - **Repro:** `Skip(500)` on 1000 elements at parallelism 8 returned 244 instead of 500.
+  - **Plan:**
+    1. Use an atomic ticket counter. Each call does `n := atomic.AddInt64(&taken, 1)`.
+    2. While `n <= count`, discard the element and draw the next one. Stop if the source is exhausted.
+    3. Otherwise return the element.
+    4. Alternatively, guard the skip phase with a mutex so all other workers wait for it to finish.
+  - **Tests:** `Skip(n).Count()` equals `len - n` for several parallelism values. Also test `Skip` with `count >= len` and `count == 0`.
+
+- [x] **3. `Take` data race and overshoot** (`seq.go:150-161`)
+  - **Status:** fixed: `atomic.AddInt64(&taken, 1) > count` is a single atomic check-and-increment. Regression tests in `seq_test.go`: `TestProducerSeq_TakeParallelExactCount`, `TestProducerSeq_TakeConcurrentNextNeverExceedsCount`, plus guards `TestProducerSeq_TakeKeepsReturningNoneAfterCount` and `TestProducerSeq_TakeEdgeCases`. Verified with 30 runs of `go test -race -count=5`.
+  - **Problem:** `counter` is read non-atomically and incremented atomically. The check-then-act is not atomic, so parallel workers can return more than `count` elements. `-race` flags it.
+  - **Plan:**
+    1. Replace the body with `if atomic.AddInt64(&counter, 1) > count { return NoneOf[T]() }; return t.Next()`.
+    2. Once the counter passes `count`, keep returning `None`.
+    3. Keep `count <= 0` returning an empty sequence.
+  - **Tests:** `Take(10)` on 1000 elements at parallelism 8 returns exactly 10, repeated 100 times under `-race`. `Take(0)`. `Take` larger than the source.
+
+- [x] **4. `Accumulate` / `Count` unsound** (`seq_ops.go:15-39`)
+  - **Problem:**
+    - `atomic.Value.CompareAndSwap` panics for non-comparable `R` (slice, map, or a struct containing one).
+    - `Store(nil)` panics when `R` is an interface holding nil.
+    - It livelocks forever once a `float64` accumulator becomes NaN.
+    - The reducer is re-run on every CAS retry, so side effects repeat.
+    - The `output` channel is created and closed but never used.
+  - **Plan:**
+    1. Replace the CAS loop with a `sync.Mutex` around `acc = reducer(acc, v)`.
+    2. Alternatively, keep a per-worker accumulator and merge them at the end. That needs a combiner function, which changes the API, so prefer the mutex.
+    3. Remove the unused `output` channel and the `atomic.Value`.
+    4. Document that the parallel result is deterministic only for associative and commutative reducers.
+  - **Tests:** `Accumulate` with a slice accumulator, a nil-interface initial value, and a NaN float. A reducer-call count equal to the element count.
+
+---
+
+## Medium
+
+- [x] **5. `parallelMap` / `parallelFlatMap` are not lazy and leak goroutines** (`map_support.go:17-57, 87-131`)
+  - **Status:** fixed. Shared `lazyWorkers` helper starts workers on first `Next()` (`sync.Once`), the `wg` waiter closes `output`, and workers select on a `done` channel closed by `runtime.AddCleanup` when the consumer is garbage-collected (no Close API added). Tests: `TestParallelMap_LazyStart`, `TestParallelMap_AbandonedDoesNotLeak`. Verified with `go test -race -count=20 ./...`.
+  - **Problem:**
+    - Workers start inside `Map()` / `FlatMap()`, which contradicts the "lazy" docs. The mapper and upstream `Next()` run even if the result is never consumed.
+    - If the consumer stops early (`First`, `Take`, `AnyMatch`), workers block forever on the unbuffered `output <- u`. The `wg.Wait(); allDone <- true` goroutine blocks too, and the source is never released.
+    - `close(output)` after the `allDone` select is safe today, but any change that buffers `output` would make the select drop items.
+  - **Plan:**
+    1. Start the workers lazily on the first `Next()` with a `sync.Once`.
+    2. Add a `done` channel. Workers send with `select { case output <- u: case <-done: return }`.
+    3. Drop `allDone`. The goroutine that waits on `wg` closes `output`. Consumers receive until the channel is closed.
+    4. Seq has no `Close`/`Stop` API, so abandoned sequences can be only partly cleaned up. Decide whether to add one, which is a v2 API addition, or to document it.
+  - **Tests:** leak test comparing `runtime.NumGoroutine()` before and after `Map(f).Next()` once. A test that the mapper is not called before the first `Next()`. Existing `Map`/`FlatMap` tests must still pass.
+
+- [ ] **6. `NewSeqFromMapKeys` / `NewSeqFromMapValues` leak a goroutine and race with map writes** (`seq_helpers.go:36-62`)
+  - **Problem:** the goroutine starts eagerly and sends on an unbuffered channel. If the sequence is never fully consumed, it blocks forever and keeps `source` alive. It also iterates the map lazily, so a caller write between construction and consumption causes an unrecoverable "concurrent map iteration and map write".
+  - **Plan:**
+    1. Snapshot the keys or values into a slice at construction and use `NewSliceProducer`.
+    2. This removes the goroutine and the race. The cost is O(n) memory.
+    3. Note the snapshot semantics in the doc comment.
+  - **Tests:** construct, mutate the map, then consume, under `-race`. A goroutine leak test using `First()`.
+
+- [ ] **7. Panics in callbacks crash the process or hang the caller**
+  - **Where:** `map_support.go:27, 97`, `seq.go` (`ForEach`, `Reduce`, `AnyMatch`), `seq_ops.go`.
+  - **Problem:**
+    - A panic in a mapper, predicate or consumer inside a worker goroutine cannot be recovered by the caller and kills the program.
+    - `wg.Done()` is not deferred in `parallelMap` and `parallelFlatMap`.
+    - A panic in a `ForEach` consumer deadlocks the producers, which block on `output <-`.
+    - The sequential and parallel paths behave differently.
+  - **Plan:**
+    1. Use `defer wg.Done()` everywhere.
+    2. Recover in each worker, pass the panic value to the consuming goroutine, and re-panic there.
+    3. Decide the policy with the maintainer: re-panic on the caller's goroutine (recommended), or document that callbacks must not panic.
+  - **Tests:** a panicking mapper in sequential and parallel mode is recoverable by the caller and does not deadlock.
+
+- [x] **8. `NewSliceProducer` integer problems** (`producers.go:42-52`)
+  - **Status:** fixed with `atomic.Int64` and `int64(len(data))` (plan step 1). The CAS loop (step 2) was not adopted: wrapping a 64-bit counter needs 2^63 calls, which is unreachable. Regression tests in `producers_test.go`: `TestSliceProducer_SmallSlices`, `_NilSlice`, `_StaysExhausted`, `_LengthAboveInt32` (fails with the old int32 code), `_ConcurrentEachElementOnce`. Verified with `go test -race -count=20 -run SliceProducer` and a full `-race` run.
+  - **Problem:**
+    - `int32(len(data))` wraps for slices longer than `MaxInt32`.
+    - The index is incremented on every call, even after exhaustion. After about 2^31 further calls it goes negative, `idx < len` is true again, and `data[idx]` panics.
+  - **Plan:**
+    1. Use `atomic.Int64` and compare against `int64(len(data))`.
+    2. Better, increment with a CAS loop only while `idx < len`, so the counter never passes `len`.
+  - **Tests:** calling the producer many times after exhaustion keeps returning `None`. A table test for empty and single-element slices.
+
+---
+
+## Low
+
+- [ ] **9. `NewParallelSeq` mutates the caller's variadic slice** (`seq.go:39-47`)
+  - **Problem:** `parallelism[0] = 1` writes into the caller's slice when they pass `xs...`.
+  - **Plan:** read `parallelism[0]` into a local variable and clamp the local.
+  - **Tests:** pass a slice containing `0` with `...` and check that it is unchanged afterwards.
+
+- [ ] **10. `sequentialFlatMap` is eager and relies on an unstated invariant** (`map_support.go:59-85`)
+  - **Problem:** it calls `chunkSeq.Next()` at construction, so the first mapper call and the first source read run immediately. Its shared `chunk` and `chunkValid` are unsynchronized. Today `FlatMap` only calls it when `Parallelism() <= 1`, but calling `.Parallel(n)` on the result would race.
+  - **Plan:**
+    1. Initialize `chunk` lazily inside the producer.
+    2. Add a comment stating that it is sequential-only, or guard the state with a mutex.
+  - **Tests:** the mapper is not called before the first `Next()`.
+
+- [ ] **11. `ToMap` / `ToMultiMap` ordering semantics are undocumented** (`seq_ops.go:70-142`)
+  - **Problem:** with parallelism above 1, `MergeFirst` and `MergeSecond` mean "first or second to arrive", not source order. The order of values inside each `ToMultiMap` slice is non-deterministic.
+  - **Plan:** document this in the method comments and the README. Optionally recommend `Sequential()` when ordering matters.
+
+- [ ] **12. `Ordered` is eager and resets parallelism** (`seq.go:276`)
+  - **Problem:** it collects the whole sequence immediately and returns a sequential `Seq`, although the type docs describe sequences as lazy.
+  - **Plan:** document the behaviour. Making it lazy is optional and would change when the work runs.
+
+- [ ] **13. `Take` and `Skip` return one-shot sequences** (`seq.go:150-186`)
+  - **Problem:** they capture mutable state (`counter`, `skipped`), so a second terminal operation sees the exhausted state.
+  - **Plan:** state this in the doc comments. Fixing it properly needs a re-iterable sequence design, which is out of scope.
+
+- [ ] **14. Cleanups**
+  - **Plan:**
+    - Remove the pointless `for { ... return v }` loop in `Peek` (`seq.go:98-109`).
+    - Replace `sync.RWMutex` with `sync.Mutex` in `ToMap` and `ToMultiMap`, since only `Lock()` is used.
+    - Optionally make `NewOrderedComparator` call `less` once, with a single `<` and `>` check.
+    - Re-add the doc comments that were lost from the old `Seq` interface methods onto the `Seq` methods.
+
+- [ ] **15. Reducer requirements are undocumented** (`seq.go` `Reduce`, `seq_ops.go` `Accumulate`)
+  - **Problem:** parallel `Reduce` and `Accumulate` combine partial results in a non-deterministic order.
+  - **Plan:** document that the reducer must be associative and commutative.
+
+- [ ] **16. Unbounded goroutines from the `parallelism` value** (`seq.go`, `NewParallelSeq`, `Parallel`, `NewSeqFromSlice`)
+  - **Problem:** any positive `n` spawns `n` goroutines per terminal operation. An untrusted value such as 1e9 exhausts memory. This is resource exhaustion, not a code-execution or data-exposure issue.
+  - **Plan:** cap with something like `min(n, 64*runtime.NumCPU())`, or document that the value must come from trusted configuration. Decide with the maintainer.
+
+- [ ] **17. Nil function arguments on `Option` methods panic** (`option.go`)
+  - **Problem:** `Apply`, `Fold`, `Map` and `FlatMap` panic on a nil function in the branch that is taken. This is inherited from v1.
+  - **Plan:** no change needed. Document it, or add explicit nil checks if you want friendlier failures.
+
+---
+
+## Verification checklist (after all fixes)
+
+- [ ] `gofmt -l .` prints nothing and `go vet ./...` is clean
+- [ ] `go test -race -count=20 ./...` passes
+- [ ] No goroutine growth in the leak tests (findings 5 and 6)
+- [ ] README and doc comments updated for the documentation-only items (11, 12, 13, 15, 16, 17)
+- [ ] `go mod tidy` leaves `go.mod` unchanged

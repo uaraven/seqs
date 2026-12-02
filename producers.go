@@ -37,11 +37,11 @@ type Predicate[T any] func(value T) bool
 
 // NewSliceProducer creates a Producer that returns each value of the slice with each new invocation
 func NewSliceProducer[T any](data []T) Producer[T] {
-	var index atomic.Int32
+	var index atomic.Int64
 	index.Store(-1)
 	return func() Option[T] {
 		idx := index.Add(1)
-		if idx < int32(len(data)) {
+		if idx < int64(len(data)) {
 			return SomeOf(data[idx])
 		} else {
 			return NoneOf[T]()
