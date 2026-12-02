@@ -152,15 +152,16 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
   - **Problem:** they capture mutable state (`counter`, `skipped`), so a second terminal operation sees the exhausted state.
   - **Plan:** state this in the doc comments. Fixing it properly needs a re-iterable sequence design, which is out of scope.
 
-- [ ] **14. Cleanups**
+- [x] **14. Cleanups**
+  - **Status:** done except the optional `NewOrderedComparator` change: `Peek` loop removed, `ToMap`/`ToMultiMap` use `sync.Mutex`, and doc comments added to every `Seq` method that lacked one (taken from the old interface and adjusted to the current behaviour: `ForEach` serializes the consumer, `Take`/`Skip` are one-shot, `Sequential` shares the source). `NewOrderedComparator` is unchanged: its `less` argument is user-supplied, so a single call cannot tell "equal" from "greater" without changing the API.
   - **Plan:**
     - Remove the pointless `for { ... return v }` loop in `Peek` (`seq.go:98-109`).
     - Replace `sync.RWMutex` with `sync.Mutex` in `ToMap` and `ToMultiMap`, since only `Lock()` is used.
     - Optionally make `NewOrderedComparator` call `less` once, with a single `<` and `>` check.
     - Re-add the doc comments that were lost from the old `Seq` interface methods onto the `Seq` methods.
 
-- [ ] **15. Reducer requirements are undocumented** (`seq.go` `Reduce`, `seq_ops.go` `Accumulate`) (partly done)
-  - **Status:** `Reduce` is documented (associative; commutative when parallel; may run on several goroutines). `Accumulate` still lacks this.
+- [x] **15. Reducer requirements are undocumented** (`seq.go` `Reduce`, `seq_ops.go` `Accumulate`)
+  - **Status:** documented on both `Reduce` and `Accumulate` (associative; commutative when parallel; call serialization differs: `Reduce` may run the reducer concurrently, `Accumulate` one call at a time).
   - **Problem:** parallel `Reduce` and `Accumulate` combine partial results in a non-deterministic order.
   - **Plan:** document that the reducer must be associative and commutative.
 
@@ -169,6 +170,7 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
   - **Plan:** cap with something like `min(n, 64*runtime.NumCPU())`, or document that the value must come from trusted configuration. Decide with the maintainer.
 
 - [ ] **17. Nil function arguments on `Option` methods panic** (`option.go`)
+  - **Status:** verified still valid by running each method with nil arguments: `IfPresent`, `OrElseGet`, `Map` and `FlatMap` panic only when the branch that calls the nil function is taken. `Apply` and `Fold` take two functions and panic in both cases here, because the other function is also nil. No code change made; behaviour is unchanged from v1.
   - **Problem:** `Apply`, `Fold`, `Map` and `FlatMap` panic on a nil function in the branch that is taken. This is inherited from v1.
   - **Plan:** no change needed. Document it, or add explicit nil checks if you want friendlier failures.
 

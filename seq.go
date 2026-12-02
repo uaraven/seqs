@@ -65,6 +65,8 @@ func (t Seq[T]) Next() Option[T] {
 	return t.producer()
 }
 
+// ToSlice returns a slice of all the elements of this Seq. This is a terminal operation that will execute the
+// prepared Seq pipeline. For a parallel Seq the order of the elements is not guaranteed.
 func (t Seq[T]) ToSlice() []T {
 	result := make([]T, 0)
 	t.ForEach(func(value T) {
@@ -73,6 +75,9 @@ func (t Seq[T]) ToSlice() []T {
 	return result
 }
 
+// ToSortedSlice returns a slice of all the elements of this Seq. The elements in the resulting slice will be
+// ordered according to the provided comparison function.
+// This is a terminal operation that will execute the prepared Seq pipeline
 func (t Seq[T]) ToSortedSlice(comparator Comparator[T]) []T {
 	data := t.ToSlice()
 	sort.Slice(data, func(i, j int) bool {
@@ -81,6 +86,9 @@ func (t Seq[T]) ToSortedSlice(comparator Comparator[T]) []T {
 	return data
 }
 
+// Filter returns a new Seq containing elements of this Seq that match the given predicate.
+//
+// Filter performs the operation lazily. For a parallel Seq the predicate can be called from several goroutines.
 func (t Seq[T]) Filter(test Predicate[T]) Seq[T] {
 	return Seq[T]{
 		parallelism: t.parallelism,
@@ -98,19 +106,25 @@ func (t Seq[T]) Filter(test Predicate[T]) Seq[T] {
 	}
 }
 
+// Peek returns a new Seq that calls the consumer for each element as it passes through, and then yields the element
+// unchanged. It is mostly useful for debugging.
+//
+// Peek performs the operation lazily. For a parallel Seq the consumer can be called from several goroutines.
 func (t Seq[T]) Peek(consumer Consumer[T]) Seq[T] {
 	return Seq[T]{
 		parallelism: t.parallelism,
 		producer: func() Option[T] {
-			for {
-				v := t.Next()
-				v.IfPresent(consumer)
-				return v
-			}
+			v := t.Next()
+			v.IfPresent(consumer)
+			return v
 		},
 	}
 }
 
+// ForEach applies the provided consumer to each element of this Seq. This is a terminal operation.
+//
+// For a parallel Seq the order of iteration is not guaranteed. The consumer is never called concurrently, so it does
+// not need to be thread-safe. If the consumer panics, the first panic is re-raised to the caller.
 func (t Seq[T]) ForEach(consumer Consumer[T]) {
 	guard := sync.Mutex{}
 	catcher := &panicCatcher{}
@@ -139,14 +153,22 @@ func (t Seq[T]) ForEach(consumer Consumer[T]) {
 	catcher.rethrow()
 }
 
+// First returns the first element of this Seq or an empty Option if the Seq is empty. It consumes that element.
 func (t Seq[T]) First() Option[T] {
 	return t.Next()
 }
 
+// Rest returns a new Seq consisting of all the elements of this Seq except for the first one.
 func (t Seq[T]) Rest() Seq[T] {
 	return t.Skip(1)
 }
 
+// Take returns a new Seq consisting of the first count elements of this Seq. If count is zero or negative the new Seq
+// is empty.
+//
+// The returned Seq keeps a count of the elements taken, so it can be consumed only once: a second terminal operation
+// on it sees an exhausted Seq. For a parallel Seq the elements taken are the first ones to be pulled from the source,
+// which are not necessarily the first ones in source order.
 func (t Seq[T]) Take(count int64) Seq[T] {
 	taken := int64(0)
 	return NewParallelSeq(
@@ -160,6 +182,10 @@ func (t Seq[T]) Take(count int64) Seq[T] {
 	)
 }
 
+// Skip returns a new Seq consisting of all the elements of this Seq except for the first count elements.
+//
+// The skipped elements are discarded in source order before any other element is returned. The returned Seq keeps
+// state, so it can be consumed only once: a second terminal operation on it sees an exhausted Seq.
 func (t Seq[T]) Skip(count int64) Seq[T] {
 	var mtx sync.Mutex
 	var skipped atomic.Bool
@@ -250,12 +276,17 @@ func (t Seq[T]) Reduce(reducer func(a T, b T) T) T {
 	return result
 }
 
+// Count returns the number of elements in this Seq. This is a terminal operation.
 func (t Seq[T]) Count() int64 {
 	return t.Accumulate(int64(0), func(a int64, b T) int64 {
 		return a + 1
 	})
 }
 
+// AnyMatch returns true if any of the sequence elements matches the provided predicate. This is a terminal operation.
+//
+// The Seq may be only partially consumed once a match is found. For a parallel Seq the predicate can be called from
+// several goroutines. If the predicate panics, the first panic is re-raised to the caller.
 func (t Seq[T]) AnyMatch(test Predicate[T]) bool {
 	found := atomic.Bool{}
 	catcher := &panicCatcher{}
@@ -286,6 +317,12 @@ func (t Seq[T]) AnyMatch(test Predicate[T]) bool {
 	return found.Load()
 }
 
+// AllMatch returns true if all the sequence elements match the provided predicate. It returns true for an empty Seq.
+// This is a terminal operation.
+//
+// The Seq may be only partially consumed once an element that does not match is found. For a parallel Seq the
+// predicate can be called from several goroutines. If the predicate panics, the first panic is re-raised to the
+// caller.
 func (t Seq[T]) AllMatch(test Predicate[T]) bool {
 	return !t.AnyMatch(func(e T) bool {
 		return !test(e)
@@ -305,6 +342,12 @@ func (t Seq[T]) Ordered(comparator Comparator[T]) Seq[T] {
 	return NewSeqFromSlice(t.ToSortedSlice(comparator), 1)
 }
 
+// Parallel creates a new Seq with a parallel pipeline and a number of goroutines equal to the provided parallelism
+// value. If parallelism is not provided it is set to the number of CPU cores. A value of 1 or less gives a sequential
+// Seq.
+//
+// If the new parallelism is equal to the parallelism of this Seq, then this Seq is returned unchanged. Otherwise the
+// new Seq reads from the same source, so this Seq must not be used afterwards.
 func (t Seq[T]) Parallel(parallelism ...int) Seq[T] {
 	if len(parallelism) == 0 {
 		parallelism = []int{runtime.NumCPU()}
@@ -315,6 +358,12 @@ func (t Seq[T]) Parallel(parallelism ...int) Seq[T] {
 	return NewParallelSeq(t.producer, parallelism...)
 }
 
+// Sequential creates a new Seq with a sequential pipeline that reads from the same source as this Seq. If this Seq is
+// already sequential it is returned unchanged. Use it before operations whose result depends on source order, such
+// as ToMap with MergeFirst or ToMultiMap.
+//
+// Elements that a parallel pipeline has already consumed are not seen again, and the order of the remaining elements
+// is whatever the source produces.
 func (t Seq[T]) Sequential() Seq[T] {
 	if t.Parallelism() == 1 {
 		return t

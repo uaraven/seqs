@@ -17,6 +17,11 @@ import (
 //
 // # Initial value of the accumulator is passed as an argument
 //
+// With a parallel Seq the reducer is called from several goroutines, one at a time, so it does not need to be
+// thread-safe. The order in which the elements reach it is not defined, so the reducer must be associative and
+// commutative (for example a sum or a max) for the result to be deterministic. For a sequential Seq elements are
+// reduced strictly from left to right.
+//
 // Note: almost all of the time, you should use Fold instead of Accumulate. Accumulate is provided for backwards compatibility only
 func (input Seq[T]) Accumulate[R any](initial R, reducer func(a R, b T) R) R {
 	var mtx sync.Mutex
@@ -92,7 +97,7 @@ func (input Seq[T]) FlatMap[U any](mapper func(T) Seq[U]) Seq[U] {
 // depend on source order.
 func (input Seq[T]) ToMap[K comparable, V any](keyFunc func(T) K, valueFunc func(T) V, mergeFunc func(K, V, V) V) map[K]V {
 	result := make(map[K]V)
-	mapLock := sync.RWMutex{}
+	mapLock := sync.Mutex{}
 	catcher := &panicCatcher{}
 
 	// mergeFunc is user code and may panic, so the lock must be released with defer
@@ -155,7 +160,7 @@ func MergeSecond[K comparable, V any](key K, value1 V, value2 V) V {
 func (input Seq[T]) ToMultiMap[K comparable, V any](keyFunc func(T) K, valueFunc func(T) V) map[K][]V {
 	result := make(map[K][]V)
 	catcher := &panicCatcher{}
-	mapLock := sync.RWMutex{}
+	mapLock := sync.Mutex{}
 
 	var wg sync.WaitGroup
 	for i := 0; i < input.Parallelism(); i++ {
