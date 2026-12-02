@@ -60,6 +60,10 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
     4. Document that the parallel result is deterministic only for associative and commutative reducers.
   - **Tests:** `Accumulate` with a slice accumulator, a nil-interface initial value, and a NaN float. A reducer-call count equal to the element count.
 
+- [x] **18. `Reduce` dropped results from non-first workers** (`seq.go`)
+  - **Status:** fixed. Partial results are now collected from every worker that produced one, and an empty `output[0]` is no longer treated as an empty sequence. Regression tests: `seq_reduce_test.go` (`TestReduce_ResultMatchesSequentialLoop`, `_EveryElementUsedExactlyOnce`, `_ReducerCalledNMinusOneTimes`, `_DegenerateInputs`, `_MinMaxParallel`, `_ConcurrentCallsOnIndependentSeqs`, `_AfterPipelineStages` and others). Verified with `go test -race -count=20 ./...`.
+  - **Problem:** the merge started from `output[0]` and returned the zero value when it was nil. Worker 0 can find the source already drained, so results were lost depending on timing.
+
 ---
 
 ## Medium
@@ -85,7 +89,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
     3. Note the snapshot semantics in the doc comment.
   - **Tests:** construct, mutate the map, then consume, under `-race`. A goroutine leak test using `First()`.
 
-- [ ] **7. Panics in callbacks crash the process or hang the caller**
+- [x] **7. Panics in callbacks crash the process or hang the caller** (`Accumulate` doc wording remains)
+  - **Status:** `panicCatcher` is in `utils.go` and is used by `Accumulate`, `Fold`, `ForEach`, `Reduce`, `AnyMatch`/`AllMatch`, `ToMap`, `ToMultiMap` and `lazyWorkers` (`Map`/`FlatMap`). In `lazyWorkers` each worker defers `catch()`, `emit` stops once a worker has failed, and the producer re-raises the panic from the consumer's goroutine when `output` is closed. Tests: `TestReduce_*Panic*` and `TestForEach_Reduce_UsableAfterPanic` in `seq_ops_test.go`; `TestMap_*` and `TestFlatMap_*` in `map_support_test.go` (mapper panic, inner sequence panic, all workers panic, chained stages, workers stop early, no goroutine leak, usable afterwards). Verified with `go test -race -count=20`. **Still open:** the "Reducer must not panic" wording on `Accumulate` is stale.
   - **Where:** `lazyWorkers` in `map_support.go` (`Map`, `FlatMap`), `seq.go` (`ForEach`, `Reduce`, `AnyMatch`/`AllMatch`), `seq_ops.go` (`ToMap`, `ToMultiMap`).
   - **Already handled:** `Accumulate` and `Fold` recover in the worker and re-panic on the caller. The sequential path runs on the caller's goroutine, so panics already propagate. `wg.Done()` is no longer an issue: the workers use `wg.Go`, which defers `Done`.
   - **Problem (parallel path only):**
@@ -117,7 +122,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
 
 ## Low
 
-- [ ] **9. `NewParallelSeq` mutates the caller's variadic slice** (`seq.go:39-47`)
+- [x] **9. `NewParallelSeq` mutates the caller's variadic slice** (`seq.go:39-47`)
+  - **Status:** fixed: the value is read into a local `parallelNum` and clamped there. Tests in `seq_test.go`: `TestNewParallelSeq_DoesNotMutateCallerSlice`, `TestNewParallelSeq_DefaultAndExtraArguments`, `TestParallelAndNewSeqFromSlice_DoNotMutateCallerSlice`.
   - **Problem:** `parallelism[0] = 1` writes into the caller's slice when they pass `xs...`.
   - **Plan:** read `parallelism[0]` into a local variable and clamp the local.
   - **Tests:** pass a slice containing `0` with `...` and check that it is unchanged afterwards.
@@ -148,7 +154,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
     - Optionally make `NewOrderedComparator` call `less` once, with a single `<` and `>` check.
     - Re-add the doc comments that were lost from the old `Seq` interface methods onto the `Seq` methods.
 
-- [ ] **15. Reducer requirements are undocumented** (`seq.go` `Reduce`, `seq_ops.go` `Accumulate`)
+- [ ] **15. Reducer requirements are undocumented** (`seq.go` `Reduce`, `seq_ops.go` `Accumulate`) (partly done)
+  - **Status:** `Reduce` is documented (associative; commutative when parallel; may run on several goroutines). `Accumulate` still lacks this.
   - **Problem:** parallel `Reduce` and `Accumulate` combine partial results in a non-deterministic order.
   - **Plan:** document that the reducer must be associative and commutative.
 
@@ -164,8 +171,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
 
 ## Verification checklist (after all fixes)
 
-- [ ] `gofmt -l .` prints nothing and `go vet ./...` is clean
-- [ ] `go test -race -count=20 ./...` passes
+- [x] `gofmt -l .` prints nothing and `go vet ./...` is clean (verified)
+- [x] `go test -race -count=20 ./...` passes (verified, ~177s)
 - [ ] No goroutine growth in the leak tests (findings 5 and 6)
 - [ ] README and doc comments updated for the documentation-only items (11, 12, 13, 15, 16, 17)
-- [ ] `go mod tidy` leaves `go.mod` unchanged
+- [x] `go mod tidy` leaves `go.mod` unchanged (verified)

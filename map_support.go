@@ -25,15 +25,23 @@ func sequentialMap[T any, U any](input Seq[T], mapper func(T) U) Seq[U] {
 //
 // There is no Close API, so abandonment is detected by garbage collection: once the returned
 // producer is unreachable, the workers are told to stop and the upstream is no longer read.
+//
+// If work panics in any worker, the first panic value is recorded and the other workers stop at their next emit.
+// The panic is re-raised by the producer call that observes the end of the output, which runs on the consumer's
+// goroutine, so the caller can recover it. Results that were already emitted are delivered first.
 func lazyWorkers[U any](n int, work func(emit func(U) bool)) Producer[U] {
 	type state struct{ once sync.Once }
 	st := &state{}
 	output := make(chan U)
 	done := make(chan struct{})
+	catcher := &panicCatcher{}
 	// The cleanup must not capture st (or anything referencing it), otherwise it never runs.
 	runtime.AddCleanup(st, func(d chan struct{}) { close(d) }, done)
 
 	emit := func(u U) bool {
+		if catcher.hasFailed() {
+			return false
+		}
 		select {
 		case output <- u:
 			return true
@@ -44,7 +52,10 @@ func lazyWorkers[U any](n int, work func(emit func(U) bool)) Producer[U] {
 	start := func() {
 		var wg sync.WaitGroup
 		for range n {
-			wg.Go(func() { work(emit) })
+			wg.Go(func() {
+				defer catcher.catch()
+				work(emit)
+			})
 		}
 		go func() {
 			wg.Wait()
@@ -56,6 +67,7 @@ func lazyWorkers[U any](n int, work func(emit func(U) bool)) Producer[U] {
 		st.once.Do(start)
 		u, ok := <-output
 		if !ok {
+			catcher.rethrow()
 			return NoneOf[U]()
 		}
 		return SomeOf(u)

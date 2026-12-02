@@ -37,13 +37,16 @@ func (t Seq[T]) isZero() bool {
 //
 // If the specified parallelism is equal to or less than 1, this will create a sequential Seq
 func NewParallelSeq[T any](producer Producer[T], parallelism ...int) Seq[T] {
+	var parallelNum int
 	if len(parallelism) == 0 {
-		parallelism = []int{runtime.NumCPU()}
+		parallelNum = runtime.NumCPU()
+	} else {
+		parallelNum = parallelism[0]
 	}
-	if parallelism[0] <= 0 {
-		parallelism[0] = 1
+	if parallelNum <= 0 {
+		parallelNum = 1
 	}
-	return Seq[T]{producer: producer, parallelism: parallelism[0]}
+	return Seq[T]{producer: producer, parallelism: parallelNum}
 }
 
 // Parallelism returns the number of goroutines used to perform operations on this Seq pipeline

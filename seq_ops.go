@@ -49,6 +49,9 @@ func (input Seq[T]) Accumulate[R any](initial R, reducer func(a R, b T) R) R {
 // Map returns a Seq consisting of the results of applying the given mapping function to the elements for the provided input sequence
 //
 // Map returns a new Seq and performs the transformation lazily.
+//
+// If the mapper panics while the sequence is being consumed, the first panic is re-raised to the goroutine that is
+// reading the resulting Seq, once the elements already produced have been delivered.
 func (input Seq[T]) Map[U any](mapper func(T) U) Seq[U] {
 	if input.Parallelism() <= 1 {
 		return sequentialMap(input, mapper)
@@ -63,6 +66,10 @@ func (input Seq[T]) Map[U any](mapper func(T) U) Seq[U] {
 // If a mapped sequence is nil an empty sequence is used, instead.
 //
 // FlatMap returns a new Seq and performs the transformation lazily.
+//
+// If the mapper panics while the sequence is being consumed, the first panic is re-raised to the goroutine that is
+// reading the resulting Seq, once the elements already produced have been delivered. The same applies to a panic
+// raised while reading a sequence returned by the mapper.
 func (input Seq[T]) FlatMap[U any](mapper func(T) Seq[U]) Seq[U] {
 	if input.Parallelism() <= 1 {
 		return sequentialFlatMap(input, mapper)

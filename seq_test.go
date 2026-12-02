@@ -617,3 +617,28 @@ func TestParallelMap_AbandonedDoesNotLeak(t *testing.T) {
 	}
 	t.Fatalf("goroutines leaked: before=%d after=%d", before, runtime.NumGoroutine())
 }
+
+// Regression test: NewParallelSeq used to write the clamped value back into the caller's variadic slice.
+func TestNewParallelSeq_DoesNotMutateCallerSlice(t *testing.T) {
+	for _, in := range []int{0, -5, 1, 4} {
+		args := []int{in}
+		seq := NewParallelSeq(NewSliceProducer(makeSlice(3)), args...)
+		assert.Equal(t, []int{in}, args, "argument %d was modified", in)
+		assert.Equal(t, max(in, 1), seq.Parallelism())
+	}
+}
+
+func TestNewParallelSeq_DefaultAndExtraArguments(t *testing.T) {
+	assert.Equal(t, runtime.NumCPU(), NewParallelSeq(NewSliceProducer(makeSlice(3))).Parallelism())
+	args := []int{0, 7}
+	seq := NewParallelSeq(NewSliceProducer(makeSlice(3)), args...)
+	assert.Equal(t, 1, seq.Parallelism())
+	assert.Equal(t, []int{0, 7}, args)
+}
+
+func TestParallelAndNewSeqFromSlice_DoNotMutateCallerSlice(t *testing.T) {
+	args := []int{-3}
+	assert.Equal(t, 1, NewSeqFromSlice(makeSlice(3), args...).Parallelism())
+	assert.Equal(t, 1, SeqOf(1, 2, 3).Parallel(args...).Parallelism())
+	assert.Equal(t, []int{-3}, args)
+}
