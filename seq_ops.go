@@ -22,8 +22,7 @@ func (input Seq[T]) Accumulate[R any](initial R, reducer func(a R, b T) R) R {
 	var mtx sync.Mutex
 	acc := initial
 	var wg sync.WaitGroup
-	var workerPanic any
-	var panicOnce sync.Once
+	catcher := &panicCatcher{}
 
 	step := func(v T) {
 		mtx.Lock()
@@ -33,20 +32,17 @@ func (input Seq[T]) Accumulate[R any](initial R, reducer func(a R, b T) R) R {
 
 	for range input.Parallelism() {
 		wg.Go(func() {
-			defer func() {
-				if r := recover(); r != nil {
-					panicOnce.Do(func() { workerPanic = r }) // keep the first panic; several workers may panic at once
-				}
-			}()
+			defer catcher.catch()
 			for v := input.Next(); v.IsPresent(); v = input.Next() {
+				if catcher.hasFailed() {
+					return
+				}
 				step(v.Value())
 			}
 		})
 	}
 	wg.Wait()
-	if workerPanic != nil {
-		panic(workerPanic)
-	}
+	catcher.rethrow()
 	return acc
 }
 
@@ -82,30 +78,39 @@ func (input Seq[T]) FlatMap[U any](mapper func(T) Seq[U]) Seq[U] {
 func (input Seq[T]) ToMap[K comparable, V any](keyFunc func(T) K, valueFunc func(T) V, mergeFunc func(K, V, V) V) map[K]V {
 	result := make(map[K]V)
 	mapLock := sync.RWMutex{}
+	catcher := &panicCatcher{}
+
+	// mergeFunc is user code and may panic, so the lock must be released with defer
+	merge := func(k K, v V) {
+		mapLock.Lock()
+		defer mapLock.Unlock()
+		if l, present := result[k]; present {
+			result[k] = mergeFunc(k, l, v)
+		} else {
+			result[k] = v
+		}
+	}
 
 	var wg sync.WaitGroup
 	for i := 0; i < input.Parallelism(); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
+			defer catcher.catch()
 			u := input.Next()
 			for u.IsPresent() {
+				if catcher.hasFailed() {
+					return
+				}
 				k := keyFunc(u.Value())
 				v := valueFunc(u.Value())
-				mapLock.Lock()
-				if l, present := result[k]; present {
-					result[k] = mergeFunc(k, l, v)
-				} else {
-					result[k] = v
-				}
-				mapLock.Unlock()
+				merge(k, v)
 				u = input.Next()
 			}
-		}()
+		})
 	}
 
 	// collector
 	wg.Wait()
+	catcher.rethrow()
 	return result
 }
 
@@ -124,15 +129,18 @@ func MergeSecond[K comparable, V any](key K, value1 V, value2 V) V {
 // key, the values will be appended to a slice mapped to the key.
 func (input Seq[T]) ToMultiMap[K comparable, V any](keyFunc func(T) K, valueFunc func(T) V) map[K][]V {
 	result := make(map[K][]V)
+	catcher := &panicCatcher{}
 	mapLock := sync.RWMutex{}
 
 	var wg sync.WaitGroup
 	for i := 0; i < input.Parallelism(); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
+			defer catcher.catch()
 			u := input.Next()
 			for u.IsPresent() {
+				if catcher.hasFailed() {
+					return
+				}
 				k := keyFunc(u.Value())
 				v := valueFunc(u.Value())
 				mapLock.Lock()
@@ -144,10 +152,11 @@ func (input Seq[T]) ToMultiMap[K comparable, V any](keyFunc func(T) K, valueFunc
 				mapLock.Unlock()
 				u = input.Next()
 			}
-		}()
+		})
 	}
 
 	// collector
 	wg.Wait()
+	catcher.rethrow()
 	return result
 }

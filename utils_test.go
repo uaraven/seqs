@@ -5,6 +5,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"os"
 	"os/exec"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
@@ -49,5 +51,83 @@ func inSubprocess(t *testing.T, timeout time.Duration, body func(t *testing.T)) 
 			out = out[:3000]
 		}
 		t.Fatalf("scenario failed: %v\n%s", err, out)
+	}
+}
+
+func TestPanicCatcher_NoPanic(t *testing.T) {
+	var pc panicCatcher
+	func() {
+		defer pc.catch()
+	}()
+	assert.False(t, pc.hasFailed())
+	assert.NotPanics(t, pc.rethrow)
+}
+
+func TestPanicCatcher_CatchesAndRethrows(t *testing.T) {
+	var pc panicCatcher
+	assert.NotPanics(t, func() {
+		defer pc.catch()
+		panic("boom")
+	})
+	assert.True(t, pc.hasFailed())
+	assert.PanicsWithValue(t, "boom", pc.rethrow)
+	// rethrow is repeatable
+	assert.PanicsWithValue(t, "boom", pc.rethrow)
+}
+
+func TestPanicCatcher_PreservesValueIdentity(t *testing.T) {
+	var pc panicCatcher
+	func() {
+		defer pc.catch()
+		panic(assert.AnError)
+	}()
+	assert.PanicsWithValue(t, assert.AnError, pc.rethrow)
+}
+
+func TestPanicCatcher_KeepsFirstPanic(t *testing.T) {
+	var pc panicCatcher
+	for _, v := range []string{"first", "second", "third"} {
+		func() {
+			defer pc.catch()
+			panic(v)
+		}()
+	}
+	assert.PanicsWithValue(t, "first", pc.rethrow)
+}
+
+func TestPanicCatcher_NilPanic(t *testing.T) {
+	var pc panicCatcher
+	func() {
+		defer pc.catch()
+		panic(nil)
+	}()
+	assert.True(t, pc.hasFailed())
+	assert.Panics(t, pc.rethrow)
+}
+
+// Many goroutines panic at once: exactly one value wins, and a reader that sees hasFailed()
+// must also see the value (run with -race).
+func TestPanicCatcher_Concurrent(t *testing.T) {
+	for range 50 {
+		var pc panicCatcher
+		var wg sync.WaitGroup
+		for i := range 16 {
+			wg.Go(func() {
+				defer pc.catch()
+				panic(i)
+			})
+		}
+		// concurrent reader, not synchronised through wg
+		done := make(chan any)
+		go func() {
+			for !pc.hasFailed() {
+				runtime.Gosched()
+			}
+			done <- pc.panicValue
+		}()
+		wg.Wait()
+		v := <-done
+		assert.NotNil(t, v)
+		assert.PanicsWithValue(t, v, pc.rethrow)
 	}
 }

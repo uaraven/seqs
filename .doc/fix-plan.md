@@ -86,17 +86,22 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
   - **Tests:** construct, mutate the map, then consume, under `-race`. A goroutine leak test using `First()`.
 
 - [ ] **7. Panics in callbacks crash the process or hang the caller**
-  - **Where:** `map_support.go:27, 97`, `seq.go` (`ForEach`, `Reduce`, `AnyMatch`), `seq_ops.go`.
-  - **Problem:**
-    - A panic in a mapper, predicate or consumer inside a worker goroutine cannot be recovered by the caller and kills the program.
-    - `wg.Done()` is not deferred in `parallelMap` and `parallelFlatMap`.
-    - A panic in a `ForEach` consumer deadlocks the producers, which block on `output <-`.
-    - The sequential and parallel paths behave differently.
+  - **Where:** `lazyWorkers` in `map_support.go` (`Map`, `FlatMap`), `seq.go` (`ForEach`, `Reduce`, `AnyMatch`/`AllMatch`), `seq_ops.go` (`ToMap`, `ToMultiMap`).
+  - **Already handled:** `Accumulate` and `Fold` recover in the worker and re-panic on the caller. The sequential path runs on the caller's goroutine, so panics already propagate. `wg.Done()` is no longer an issue: the workers use `wg.Go`, which defers `Done`.
+  - **Problem (parallel path only):**
+    - A panic in a mapper, predicate, reducer or key/value/merge function inside a worker goroutine cannot be recovered by the caller and kills the program.
+    - A panic in a `ForEach` consumer kills the collector goroutine. The workers would then block on `output <-`.
+    - A panic in `ToMap`/`ToMultiMap` while `mapLock` is held leaves the lock held.
+  - **Policy:** re-panic the first panic value on the caller's goroutine, as `Accumulate` and `Fold` already do. Document it.
   - **Plan:**
-    1. Use `defer wg.Done()` everywhere.
-    2. Recover in each worker, pass the panic value to the consuming goroutine, and re-panic there.
-    3. Decide the policy with the maintainer: re-panic on the caller's goroutine (recommended), or document that callbacks must not panic.
-  - **Tests:** a panicking mapper in sequential and parallel mode is recoverable by the caller and does not deadlock.
+    1. Add a small `panicCatcher` helper in `utils.go`: `catch()` (deferred in a worker) keeps the first recovered value and sets an atomic `failed` flag, and `rethrow()` panics with it. Migrate `Accumulate` to it.
+    2. Workers check `failed` and exit early, so the other workers stop draining the source.
+    3. `AnyMatch`, `Reduce`: catch in the workers (and the collector for `Reduce`), then rethrow after `wg.Wait()`.
+    4. `ToMap`, `ToMultiMap`: the same. Compute key and value outside the lock, and put the locked section in a function with `defer Unlock()`.
+    5. `ForEach`: run the consumer inside the workers under a mutex and drop the channel and collector. This removes the deadlock class.
+    6. `lazyWorkers`: workers `defer catch()` and return. `Next()` re-panics on the caller's goroutine when it sees the closed channel and a recorded panic.
+    7. Update the doc comments, including the stale "Reducer must not panic" wording on `Accumulate`.
+  - **Tests:** a table over parallelism 1 and 4, with a 5s timeout helper, covering a panicking `Map`, `FlatMap`, `ForEach`, `Reduce`, `AnyMatch`/`AllMatch`, `ToMap` and `ToMultiMap` callback. Each panic must be recoverable by the caller with no deadlock. Also test that several simultaneous panics re-raise exactly one, that the goroutine count does not grow after a recovered panic, and that `ToMap` still works afterwards. Run with `-race -count=20`.
 
 - [x] **8. `NewSliceProducer` integer problems** (`producers.go:42-52`)
   - **Status:** fixed with `atomic.Int64` and `int64(len(data))` (plan step 1). The CAS loop (step 2) was not adopted: wrapping a 64-bit counter needs 2^63 calls, which is unreachable. Regression tests in `producers_test.go`: `TestSliceProducer_SmallSlices`, `_NilSlice`, `_StaysExhausted`, `_LengthAboveInt32` (fails with the old int32 code), `_ConcurrentEachElementOnce`. Verified with `go test -race -count=20 -run SliceProducer` and a full `-race` run.

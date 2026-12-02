@@ -109,32 +109,31 @@ func (t Seq[T]) Peek(consumer Consumer[T]) Seq[T] {
 }
 
 func (t Seq[T]) ForEach(consumer Consumer[T]) {
-	output := make(chan T)
+	guard := sync.Mutex{}
+	catcher := &panicCatcher{}
 
 	var wg sync.WaitGroup
+
+	process := func(v T) {
+		guard.Lock()
+		defer guard.Unlock()
+		consumer(v)
+	}
+
 	for i := 0; i < t.Parallelism(); i++ {
 		wg.Go(func() {
-			v := t.Next()
-			for v.IsPresent() {
-				output <- v.Value()
-				v = t.Next()
+			defer catcher.catch()
+			for v := t.Next(); v.IsPresent(); v = t.Next() {
+				if catcher.hasFailed() {
+					return
+				}
+				process(v.Value())
 			}
 		})
 	}
 
-	// collector
-	var cwg sync.WaitGroup
-	cwg.Add(1)
-	go func() {
-		defer cwg.Done()
-		for v := range output {
-			consumer(v)
-		}
-	}()
-
 	wg.Wait()
-	close(output)
-	cwg.Wait()
+	catcher.rethrow()
 }
 
 func (t Seq[T]) First() Option[T] {
@@ -186,42 +185,65 @@ func (t Seq[T]) Skip(count int64) Seq[T] {
 	)
 }
 
+// Reduce combines all elements of the sequence into a single value using reducer, and consumes the sequence.
+// If the sequence is empty, the zero value of T is returned. A sequence with a single element returns that element
+// without calling reducer.
+//
+// reducer must be associative, and for a parallel sequence (Parallelism() > 1) also commutative, otherwise the
+// result is not deterministic. For a sequential Seq elements are reduced strictly from left to right.
+//
+// reducer can be called from different goroutines, so it must be safe for concurrent use if it touches any state
+// outside its arguments.
+//
+// Parameters:
+//
+//	reducer - a function that combines two values into one.
+//
+// If reducer panics, the first panic is re-raised to the caller.
+//
+// Reduce consumes the sequence: calling it again on the same Seq returns the zero value.
 func (t Seq[T]) Reduce(reducer func(a T, b T) T) T {
-	output := make(chan T)
+	output := make([]*T, t.Parallelism())
+	catcher := &panicCatcher{}
 
 	var wg sync.WaitGroup
 	for i := 0; i < t.Parallelism(); i++ {
 		wg.Go(func() {
-			var v T
+			defer catcher.catch()
 			vopt := t.Next()
 			if vopt.IsPresent() {
-				v = vopt.Value()
+				v := vopt.Value()
+				output[i] = &v
 			} else {
 				return
 			}
-			u := t.Next()
-			for u.IsPresent() {
-				v = reducer(v, u.Value())
-				u = t.Next()
+			v := t.Next()
+			for v.IsPresent() {
+				if catcher.hasFailed() {
+					return
+				}
+				*output[i] = reducer(*output[i], v.Value())
+				v = t.Next()
 			}
-			output <- v
 		})
 	}
 
-	// collector
-	var cwg sync.WaitGroup
-	var result T
-	cwg.Go(func() {
-		v := <-output
-		for u := range output {
-			v = reducer(v, u)
-		}
-		result = v
-	})
-
 	wg.Wait()
-	close(output)
-	cwg.Wait()
+	catcher.rethrow()
+	var accum []T
+	for _, v := range output {
+		if v != nil {
+			accum = append(accum, *v)
+		}
+	}
+	if len(accum) == 0 {
+		var zero T
+		return zero
+	}
+	var result = accum[0]
+	for idx := 1; idx < len(accum); idx++ {
+		result = reducer(result, accum[idx])
+	}
 	return result
 }
 
@@ -233,14 +255,17 @@ func (t Seq[T]) Count() int64 {
 
 func (t Seq[T]) AnyMatch(test Predicate[T]) bool {
 	found := atomic.Bool{}
+	catcher := &panicCatcher{}
 
 	var wg sync.WaitGroup
 	for i := 0; i < t.Parallelism(); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
+			defer catcher.catch()
 			v := t.Next()
 			for v.IsPresent() {
+				if catcher.hasFailed() {
+					return
+				}
 				if found.Load() {
 					break
 				}
@@ -250,10 +275,11 @@ func (t Seq[T]) AnyMatch(test Predicate[T]) bool {
 				}
 				v = t.Next()
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
+	catcher.rethrow()
 	return found.Load()
 }
 
