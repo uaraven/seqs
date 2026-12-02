@@ -1,7 +1,7 @@
 # seqs (v2)
 
 ```
-go get github.com/uaraven/seqs/v2
+go get github.com/uaraven/seqs
 ```
 
 The sequence processing library. Provides capabilities similar to that of Java Streams.
@@ -65,9 +65,9 @@ and can be chained:
 
 Map is lazy and supports both parallel and sequential sequences.
 
-## Migrating from v1
+## Migrating from 0.x
 
- - Import path is `github.com/uaraven/seqs/v2`.
+ - Import path is `github.com/uaraven/seqs` (no `/v2` suffix).
  - `Seq` is a struct instead of an interface; `ProducerSeq` is gone. The zero value of `Seq` is an empty sequence
    (use `Seq[T]{}` instead of `nil` in `FlatMap` mappers).
  - `Option` is a struct instead of an interface; the `Some` and `None` types are gone.

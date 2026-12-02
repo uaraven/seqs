@@ -1,4 +1,4 @@
-module github.com/uaraven/seqs/v2
+module github.com/uaraven/seqs
 
 go 1.27
 

@@ -1,6 +1,6 @@
 # Code review: findings and fix plan
 
-Review of `github.com/uaraven/seqs/v2`, covering logic errors, race conditions, concurrent behaviour and security.
+Review of `github.com/uaraven/seqs`, covering logic errors, race conditions, concurrent behaviour and security.
 
 Notes on confidence:
 - Findings 1-2 were **reproduced** by running code.
