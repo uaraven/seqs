@@ -292,6 +292,15 @@ func (t Seq[T]) AllMatch(test Predicate[T]) bool {
 	})
 }
 
+// Ordered returns a sequential Seq whose elements are sorted using the comparator.
+//
+// Unlike most intermediate operations, Ordered is not lazy: sorting needs every element, so the whole sequence is
+// consumed and sorted immediately when Ordered is called, and the comparator runs at that point. The returned Seq
+// reads from the sorted result, which is held in memory. It is always sequential, regardless of the parallelism of
+// the receiver, so that the order is kept; call Parallel() on the result to process it with several goroutines (the
+// order in which elements are then seen is no longer guaranteed).
+//
+// Because the receiver is consumed, it must not be used again after calling Ordered.
 func (t Seq[T]) Ordered(comparator Comparator[T]) Seq[T] {
 	return NewSeqFromSlice(t.ToSortedSlice(comparator), 1)
 }

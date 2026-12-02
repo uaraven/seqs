@@ -13,7 +13,7 @@ import (
 // Arguments:
 //
 //	initial - the initial value of the accumulator
-//	reducer - a function that takes the current value of the accumulator and an element of the sequence and returns the new value of the accumulator. Reducer must not panic. If reducer panics, the first panic will be re-raised to the caller
+//	reducer - a function that takes the current value of the accumulator and an element of the sequence and returns the new value of the accumulator. If reducer panics, the first panic will be re-raised to the caller
 //
 // # Initial value of the accumulator is passed as an argument
 //
@@ -81,7 +81,15 @@ func (input Seq[T]) FlatMap[U any](mapper func(T) Seq[U]) Seq[U] {
 // ToMap accumulates sequence elements into a map whose keys and values are the result of the applying the provided
 // mapping functions to the input element.
 // If the mapping keys contains duplicates then the value mapping function is applied to each element and the results
-// are merged using the provided merging function
+// are merged using the provided merging function.
+//
+// Ordering: if the sequence is sequential, elements are processed in source order and mergeFunc receives the value
+// that was stored first as its second argument and the new one as the third. If the sequence is parallel
+// (Parallelism() > 1), elements are processed in the order in which the workers happen to get to them, so which value
+// is "first" and which is "second" is not determined by source order and may differ between runs. In that case
+// mergeFunc should be associative and commutative (for example a sum or a max), and MergeFirst and MergeSecond mean
+// "the one that arrived first" and "the one that arrived later". Call Sequential() before ToMap if the result must
+// depend on source order.
 func (input Seq[T]) ToMap[K comparable, V any](keyFunc func(T) K, valueFunc func(T) V, mergeFunc func(K, V, V) V) map[K]V {
 	result := make(map[K]V)
 	mapLock := sync.RWMutex{}
@@ -121,12 +129,18 @@ func (input Seq[T]) ToMap[K comparable, V any](keyFunc func(T) K, valueFunc func
 	return result
 }
 
-// MergeFirst is a merge function to be used with ToMap. It always selects the first value
+// MergeFirst is a merge function to be used with ToMap. It always selects the first value.
+//
+// With a parallel sequence "first" means the value that was added to the map first, which is not necessarily the one
+// that comes first in the source. Use Sequential() if source order matters.
 func MergeFirst[K comparable, V any](key K, value1 V, value2 V) V {
 	return value1
 }
 
-// MergeSecond is a merge function to be used with ToMap. It always selects the second value
+// MergeSecond is a merge function to be used with ToMap. It always selects the second value.
+//
+// With a parallel sequence "second" means the value that was added to the map later, which is not necessarily the one
+// that comes later in the source. Use Sequential() if source order matters.
 func MergeSecond[K comparable, V any](key K, value1 V, value2 V) V {
 	return value2
 }
@@ -134,6 +148,10 @@ func MergeSecond[K comparable, V any](key K, value1 V, value2 V) V {
 // ToMultiMap accumulates sequence elements into the map using the provider key and value mapping functions.
 // Result is a map from the key to the slice of values. If multiple sequence elements map to the same
 // key, the values will be appended to a slice mapped to the key.
+//
+// Ordering: if the sequence is sequential, the values in each slice are in source order. If the sequence is parallel
+// (Parallelism() > 1), the order of the values inside each slice is not determined and may differ between runs; only
+// the set of values for each key is guaranteed. Call Sequential() before ToMultiMap if the order matters.
 func (input Seq[T]) ToMultiMap[K comparable, V any](keyFunc func(T) K, valueFunc func(T) V) map[K][]V {
 	result := make(map[K][]V)
 	catcher := &panicCatcher{}

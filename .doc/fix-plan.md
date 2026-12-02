@@ -89,8 +89,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
     3. Note the snapshot semantics in the doc comment.
   - **Tests:** construct, mutate the map, then consume, under `-race`. A goroutine leak test using `First()`.
 
-- [x] **7. Panics in callbacks crash the process or hang the caller** (`Accumulate` doc wording remains)
-  - **Status:** `panicCatcher` is in `utils.go` and is used by `Accumulate`, `Fold`, `ForEach`, `Reduce`, `AnyMatch`/`AllMatch`, `ToMap`, `ToMultiMap` and `lazyWorkers` (`Map`/`FlatMap`). In `lazyWorkers` each worker defers `catch()`, `emit` stops once a worker has failed, and the producer re-raises the panic from the consumer's goroutine when `output` is closed. Tests: `TestReduce_*Panic*` and `TestForEach_Reduce_UsableAfterPanic` in `seq_ops_test.go`; `TestMap_*` and `TestFlatMap_*` in `map_support_test.go` (mapper panic, inner sequence panic, all workers panic, chained stages, workers stop early, no goroutine leak, usable afterwards). Verified with `go test -race -count=20`. **Still open:** the "Reducer must not panic" wording on `Accumulate` is stale.
+- [x] **7. Panics in callbacks crash the process or hang the caller**
+  - **Status:** `panicCatcher` is in `utils.go` and is used by `Accumulate`, `Fold`, `ForEach`, `Reduce`, `AnyMatch`/`AllMatch`, `ToMap`, `ToMultiMap` and `lazyWorkers` (`Map`/`FlatMap`). In `lazyWorkers` each worker defers `catch()`, `emit` stops once a worker has failed, and the producer re-raises the panic from the consumer's goroutine when `output` is closed. Tests: `TestReduce_*Panic*` and `TestForEach_Reduce_UsableAfterPanic` in `seq_ops_test.go`; `TestMap_*` and `TestFlatMap_*` in `map_support_test.go` (mapper panic, inner sequence panic, all workers panic, chained stages, workers stop early, no goroutine leak, usable afterwards). Verified with `go test -race -count=20`.
   - **Where:** `lazyWorkers` in `map_support.go` (`Map`, `FlatMap`), `seq.go` (`ForEach`, `Reduce`, `AnyMatch`/`AllMatch`), `seq_ops.go` (`ToMap`, `ToMultiMap`).
   - **Already handled:** `Accumulate` and `Fold` recover in the worker and re-panic on the caller. The sequential path runs on the caller's goroutine, so panics already propagate. `wg.Done()` is no longer an issue: the workers use `wg.Go`, which defers `Done`.
   - **Problem (parallel path only):**
@@ -128,19 +128,24 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
   - **Plan:** read `parallelism[0]` into a local variable and clamp the local.
   - **Tests:** pass a slice containing `0` with `...` and check that it is unchanged afterwards.
 
-- [ ] **10. `sequentialFlatMap` is eager and relies on an unstated invariant** (`map_support.go:59-85`)
-  - **Problem:** it calls `chunkSeq.Next()` at construction, so the first mapper call and the first source read run immediately. Its shared `chunk` and `chunkValid` are unsynchronized. Today `FlatMap` only calls it when `Parallelism() <= 1`, but calling `.Parallel(n)` on the result would race.
+- [ ] **10. `sequentialFlatMap` is eager, and its state is shared if `.Parallel(n)` is called on the result** (`map_support.go:79-105`)
+  - **Problem:**
+    - **Eager (real defect):** it calls `chunkSeq.Next()` at construction, so `FlatMap(f)` reads the first source element and runs the first mapper call immediately. This contradicts the "performs the transformation lazily" doc on `FlatMap`. A panic in the first mapper call also fires at `FlatMap()` instead of at consumption.
+    - **Shared state (narrower than first thought):** `sequentialFlatMap` is private and is only called when `Parallelism() <= 1`, so its own use is safe. The returned `Seq` is public, though: `seq.FlatMap(f).Parallel(4)` reuses the same producer, so several workers share the unsynchronized `chunk` and `chunkValid`. This is a data race. It comes from reading the code and has not been reproduced yet. `sequentialMap` keeps no state, so it has no such problem.
   - **Plan:**
-    1. Initialize `chunk` lazily inside the producer.
-    2. Add a comment stating that it is sequential-only, or guard the state with a mutex.
-  - **Tests:** the mapper is not called before the first `Next()`.
+    1. Remove the construction-time `Next()` call and start with `chunkValid = false`. The producer loop already fetches a chunk when `!chunkValid`.
+    2. Guard the producer body with a `sync.Mutex` so `.Parallel(n)` on the result is safe. Cost: one uncontended lock per element on the sequential path. Cheaper alternative: skip the mutex and document that the result is sequential-only, which leaves the race in place. Decide with the maintainer.
+    3. Update the `FlatMap` test that wraps construction in `recovered` (`TestFlatMap_MapperPanicIsPropagatedToCaller`) if it depends on eager behaviour. It should still pass, since the panic then fires on consumption.
+  - **Tests:** the mapper is not called before the first `Next()`. A `-race` test running `FlatMap(f).Parallel(4)` and checking the result. Run with `-race -count=20`.
 
-- [ ] **11. `ToMap` / `ToMultiMap` ordering semantics are undocumented** (`seq_ops.go:70-142`)
+- [x] **11. `ToMap` / `ToMultiMap` ordering semantics are undocumented** (`seq_ops.go:70-142`)
   - **Problem:** with parallelism above 1, `MergeFirst` and `MergeSecond` mean "first or second to arrive", not source order. The order of values inside each `ToMultiMap` slice is non-deterministic.
+  - **Status:** documented in the `ToMap`, `ToMultiMap`, `MergeFirst` and `MergeSecond` comments and in the README, with `Sequential()` recommended when order matters.
   - **Plan:** document this in the method comments and the README. Optionally recommend `Sequential()` when ordering matters.
 
-- [ ] **12. `Ordered` is eager and resets parallelism** (`seq.go:276`)
+- [x] **12. `Ordered` is eager and resets parallelism** (`seq.go:276`)
   - **Problem:** it collects the whole sequence immediately and returns a sequential `Seq`, although the type docs describe sequences as lazy.
+  - **Status:** documented on `Ordered` and in the README (eager, always sequential, consumes the receiver). It was not made lazy.
   - **Plan:** document the behaviour. Making it lazy is optional and would change when the work runs.
 
 - [ ] **13. `Take` and `Skip` return one-shot sequences** (`seq.go:150-186`)

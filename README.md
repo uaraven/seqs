@@ -28,6 +28,10 @@ they can be parallel, then the order of elements in the sequence is not guarante
                             
 ## Supported operations
 
+With a parallel `Seq` (`Parallelism() > 1`) the order in which elements are processed is not defined. `ToMap` merge
+functions (`MergeFirst`, `MergeSecond`) then mean "arrived first/later", not "first/later in the source", and the
+values inside each `ToMultiMap` slice come in no particular order. Call `Sequential()` first when order matters.
+
 Note that **seqs** is a work in progress and more operations will be added.
 
 Intermediate operations:
@@ -36,7 +40,7 @@ Intermediate operations:
  - FlatMap
  - Take
  - Skip
- - Ordered
+ - Ordered (not lazy: consumes the sequence immediately and returns a sequential `Seq`)
  - Parallel
  - Sequential
 
