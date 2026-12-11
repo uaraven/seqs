@@ -81,7 +81,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
     4. Seq has no `Close`/`Stop` API, so abandoned sequences can be only partly cleaned up. Decide whether to add one, which is a v2 API addition, or to document it.
   - **Tests:** leak test comparing `runtime.NumGoroutine()` before and after `Map(f).Next()` once. A test that the mapper is not called before the first `Next()`. Existing `Map`/`FlatMap` tests must still pass.
 
-- [ ] **6. `NewSeqFromMapKeys` / `NewSeqFromMapValues` leak a goroutine and race with map writes** (`seq_helpers.go:36-62`)
+- [x] **6. `NewSeqFromMapKeys` / `NewSeqFromMapValues` leak a goroutine and race with map writes** (`seq_helpers.go:36-62`)
+  - **Status:** fixed. Both functions copy the keys or values into a slice at construction and return `NewSeqFromSlice(…)`, so there is no goroutine, no channel, and the map is never read after construction. Tests in `seq_helpers_map_test.go`: `TestNewSeqFromMap_SnapshotAtConstruction`, `_MapWritesDuringConsumption`, `_AbandonedDoesNotLeak`, `_NoGoroutineAtConstruction`, `_EmptyAndNilMaps`, `_ParallelEveryElementOnce`, `_Parallelism`. The old code fails them with `fatal error: concurrent map iteration and map write`. Verified with `go test -race -count=20 -run NewSeqFromMap`. **Remaining:** the snapshot semantics are not yet noted in the doc comments (step 3 of the plan).
   - **Problem:** the goroutine starts eagerly and sends on an unbuffered channel. If the sequence is never fully consumed, it blocks forever and keeps `source` alive. It also iterates the map lazily, so a caller write between construction and consumption causes an unrecoverable "concurrent map iteration and map write".
   - **Plan:**
     1. Snapshot the keys or values into a slice at construction and use `NewSliceProducer`.
@@ -128,7 +129,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
   - **Plan:** read `parallelism[0]` into a local variable and clamp the local.
   - **Tests:** pass a slice containing `0` with `...` and check that it is unchanged afterwards.
 
-- [ ] **10. `sequentialFlatMap` is eager, and its state is shared if `.Parallel(n)` is called on the result** (`map_support.go:79-105`)
+- [x] **10. `sequentialFlatMap` is eager, and its state is shared if `.Parallel(n)` is called on the result** (`map_support.go:79-105`)
+  - **Status:** fixed. The construction-time `Next()` is gone (starts with no chunk), and the producer body runs under one `sync.Mutex`, so fetching a chunk, reading from it and advancing are a single step. This makes `.Parallel(n)` on the result safe. Only producing the next element is serialized: work done after `FlatMap` still runs in parallel. Tests in `map_support_test.go`: `TestFlatMap_SequentialIsLazy`, `_FirstMapperPanicFiresOnConsumption`, `_SequentialResultThenParallel`, `_SequentialResultThenParallelWithZeroChunks`, `_SequentialResultThenParallelExhaustion`, `_SequentialResultThenParallelLongChunks`, `_SequentialEmptyAndZeroChunks`. Verified with `go test -race -count=20 -run FlatMap`.
   - **Problem:**
     - **Eager (real defect):** it calls `chunkSeq.Next()` at construction, so `FlatMap(f)` reads the first source element and runs the first mapper call immediately. This contradicts the "performs the transformation lazily" doc on `FlatMap`. A panic in the first mapper call also fires at `FlatMap()` instead of at consumption.
     - **Shared state (narrower than first thought):** `sequentialFlatMap` is private and is only called when `Parallelism() <= 1`, so its own use is safe. The returned `Seq` is public, though: `seq.FlatMap(f).Parallel(4)` reuses the same producer, so several workers share the unsynchronized `chunk` and `chunkValid`. This is a data race. It comes from reading the code and has not been reproduced yet. `sequentialMap` keeps no state, so it has no such problem.
@@ -148,7 +150,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
   - **Status:** documented on `Ordered` and in the README (eager, always sequential, consumes the receiver). It was not made lazy.
   - **Plan:** document the behaviour. Making it lazy is optional and would change when the work runs.
 
-- [ ] **13. `Take` and `Skip` return one-shot sequences** (`seq.go:150-186`)
+- [x] **13. `Take` and `Skip` return one-shot sequences** (`seq.go:150-186`)
+  - **Status:** documented on `Take` and `Skip`. A re-iterable design was deliberately not pursued: every `Seq` wraps a consuming producer, so resetting the counters would not make a second pass work.
   - **Problem:** they capture mutable state (`counter`, `skipped`), so a second terminal operation sees the exhausted state.
   - **Plan:** state this in the doc comments. Fixing it properly needs a re-iterable sequence design, which is out of scope.
 
@@ -181,6 +184,6 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
 
 - [x] `gofmt -l .` prints nothing and `go vet ./...` is clean (verified)
 - [x] `go test -race -count=20 ./...` passes (verified, ~177s)
-- [ ] No goroutine growth in the leak tests (findings 5 and 6)
+- [x] No goroutine growth in the leak tests (findings 5 and 6)
 - [ ] README and doc comments updated for the documentation-only items (11, 12, 13, 15, 16, 17)
 - [x] `go mod tidy` leaves `go.mod` unchanged (verified)
