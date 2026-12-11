@@ -642,3 +642,28 @@ func TestParallelAndNewSeqFromSlice_DoNotMutateCallerSlice(t *testing.T) {
 	assert.Equal(t, 1, SeqOf(1, 2, 3).Parallel(args...).Parallelism())
 	assert.Equal(t, []int{-3}, args)
 }
+
+func TestParallelism_CappedPerCPU(t *testing.T) {
+	limit := MaxGoroutinesFactor * runtime.NumCPU()
+	huge := 1_000_000_000
+
+	assert.Equal(t, limit, NewParallelSeq(NewSliceProducer([]int{1}), huge).Parallelism())
+	assert.Equal(t, limit, NewSeqFromSlice([]int{1}, huge).Parallelism())
+	assert.Equal(t, limit, NewSeqFromSlice([]int{1}).Parallel(huge).Parallelism())
+	assert.Equal(t, limit, NewSeqFromSlice([]int{1}, limit+1).Parallelism())
+	assert.Equal(t, limit, NewSeqFromSlice([]int{1}, limit).Parallelism())
+	assert.Equal(t, 1, NewSeqFromSlice([]int{1}, -5).Parallelism())
+	assert.Equal(t, 3, NewSeqFromSlice([]int{1}, 3).Parallelism())
+}
+
+func TestParallelism_HugeValueStillWorks(t *testing.T) {
+	src := make([]int, 1000)
+	for i := range src {
+		src[i] = i
+	}
+	before := runtime.NumGoroutine()
+	var n atomic.Int64
+	NewSeqFromSlice(src, 1_000_000_000).ForEach(func(int) { n.Add(1) })
+	assert.Equal(t, int64(1000), n.Load())
+	assert.LessOrEqual(t, runtime.NumGoroutine(), before+2)
+}

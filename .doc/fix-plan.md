@@ -165,7 +165,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
   - **Problem:** parallel `Reduce` and `Accumulate` combine partial results in a non-deterministic order.
   - **Plan:** document that the reducer must be associative and commutative.
 
-- [ ] **16. Unbounded goroutines from the `parallelism` value** (`seq.go`, `NewParallelSeq`, `Parallel`, `NewSeqFromSlice`)
+- [x] **16. Unbounded goroutines from the `parallelism` value** (`seq.go`, `NewParallelSeq`, `Parallel`, `NewSeqFromSlice`)
+  - **Status:** fixed. `boundParallelism` caps the value at `MaxGoroutinesFactor` (100) × `runtime.NumCPU()`; all constructors and `Parallel` go through `NewParallelSeq`. Documented on `NewParallelSeq`. Tests: `TestParallelism_CappedPerCPU`, `TestParallelism_HugeValueStillWorks`.
   - **Problem:** any positive `n` spawns `n` goroutines per terminal operation. An untrusted value such as 1e9 exhausts memory. This is resource exhaustion, not a code-execution or data-exposure issue.
   - **Plan:** cap with something like `min(n, 64*runtime.NumCPU())`, or document that the value must come from trusted configuration. Decide with the maintainer.
 

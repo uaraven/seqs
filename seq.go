@@ -35,7 +35,9 @@ func (t Seq[T]) isZero() bool {
 // All operations on the Seq will be performed in parallel. Ordering of elements in the
 // resulting Seq is not guaranteed
 //
-// If the specified parallelism is equal to or less than 1, this will create a sequential Seq
+// If the specified parallelism is equal to or less than 1, this will create a sequential Seq.
+// Values above MaxGoroutinesFactor*runtime.NumCPU() are capped to that limit, so an untrusted value cannot
+// exhaust memory by spawning a huge number of goroutines.
 func NewParallelSeq[T any](producer Producer[T], parallelism ...int) Seq[T] {
 	var parallelNum int
 	if len(parallelism) == 0 {
@@ -43,10 +45,20 @@ func NewParallelSeq[T any](producer Producer[T], parallelism ...int) Seq[T] {
 	} else {
 		parallelNum = parallelism[0]
 	}
-	if parallelNum <= 0 {
-		parallelNum = 1
+	return Seq[T]{producer: producer, parallelism: boundParallelism(parallelNum)}
+}
+
+// MaxGoroutinesFactor limits parallelism to this many goroutines per CPU.
+const MaxGoroutinesFactor = 100
+
+func boundParallelism(parallelism int) int {
+	if parallelism <= 0 {
+		return 1
 	}
-	return Seq[T]{producer: producer, parallelism: parallelNum}
+	if parallelism > MaxGoroutinesFactor*runtime.NumCPU() {
+		return MaxGoroutinesFactor * runtime.NumCPU()
+	}
+	return parallelism
 }
 
 // Parallelism returns the number of goroutines used to perform operations on this Seq pipeline
