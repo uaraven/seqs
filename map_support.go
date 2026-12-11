@@ -85,28 +85,77 @@ func parallelMap[T any, U any](input Seq[T], mapper func(T) U) Seq[U] {
 	}), n)
 }
 
+// chunkSource combines the source and it's validity flag
+// and provides operations that may change both
+type chunkSource[T any] struct {
+	source      Seq[T]
+	sourceValid bool
+}
+
+type sourceProvider[T any] func() Option[Seq[T]]
+
+func emptyChunkSource[T any]() *chunkSource[T] {
+	return &chunkSource[T]{
+		source:      EmptySeq[T](),
+		sourceValid: false,
+	}
+}
+
+func (cs *chunkSource[T]) updateChunkSourceIfNotValid(srcProvider sourceProvider[T]) bool {
+	if !cs.sourceValid {
+		subchunk, srcValid := srcProvider().Unwrap()
+		cs.source = subchunk
+		cs.sourceValid = srcValid
+	}
+	return cs.sourceValid
+}
+
+func (cs *chunkSource[T]) updateChunkSource(srcProvider sourceProvider[T]) bool {
+	subchunk, srcValid := srcProvider().Unwrap()
+	cs.source = subchunk
+	cs.sourceValid = srcValid
+	return cs.sourceValid
+}
+
+func (cs *chunkSource[T]) isEmpty() bool {
+	return cs.source.isZero()
+}
+
+func (cs *chunkSource[T]) next() Option[T] {
+	return cs.source.Next()
+}
+
 func sequentialFlatMap[T any, U any](input Seq[T], mapper func(T) Seq[U]) Seq[U] {
 	chunkSeq := sequentialMap(input, mapper)
-	chunk, chunkValid := chunkSeq.Next().Unwrap()
+	fetchMtx := sync.Mutex{}
+
+	fetchNext := func(src *chunkSource[U]) (Option[U], bool) {
+		if src.isEmpty() {
+			src.updateChunkSource(chunkSeq.Next)
+			return NoneOf[U](), false
+		}
+		item, valid := src.next().Unwrap()
+		if valid {
+			return SomeOf(item), true
+		} else {
+			src.updateChunkSource(chunkSeq.Next)
+			return NoneOf[U](), false
+		}
+	}
+
+	src := emptyChunkSource[U]()
+
 	return NewParallelSeq(
 		func() Option[U] {
+			fetchMtx.Lock()
+			defer fetchMtx.Unlock()
 			for {
-				if !chunkValid {
-					chunk, chunkValid = chunkSeq.Next().Unwrap()
-					if !chunkValid {
-						return NoneOf[U]()
-					}
+				if !src.updateChunkSourceIfNotValid(chunkSeq.Next) {
+					// source has no more items
+					return NoneOf[U]()
 				}
-				if chunk.isZero() {
-					chunkValid = false
-					continue
-				}
-				u, ok := chunk.Next().Unwrap()
-				if ok {
-					return SomeOf(u)
-				} else {
-					chunkValid = false
-					continue
+				if item, ok := fetchNext(src); ok {
+					return item
 				}
 			}
 		}, input.Parallelism(),

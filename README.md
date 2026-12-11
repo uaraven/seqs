@@ -32,6 +32,15 @@ With a parallel `Seq` (`Parallelism() > 1`) the order in which elements are proc
 functions (`MergeFirst`, `MergeSecond`) then mean "arrived first/later", not "first/later in the source", and the
 values inside each `ToMultiMap` slice come in no particular order. Call `Sequential()` first when order matters.
 
+A `Seq` is consumed as it is read. Every `Seq` wraps a source that cannot be rewound, so a sequence can be consumed only once: a second terminal operation sees an exhausted sequence.
+To iterate twice, collect the result with `ToSlice()` and create a new sequence from the slice.
+
+The `parallelism` value is capped at `MaxGoroutinesFactor` (100) times the number of CPUs, so a huge value cannot
+exhaust memory by starting a huge number of goroutines.
+
+`Option` methods that take functions (`IfPresent`, `OrElseGet`, `Map`, `FlatMap`, `Apply`, `Fold`) panic if the
+function that would be called is `nil`. A `nil` function that is not reached is never called.
+
 Note that **seqs** is a work in progress and more operations will be added.
 
 Intermediate operations:

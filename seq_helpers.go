@@ -3,6 +3,11 @@
 
 package seqs
 
+import (
+	"maps"
+	"slices"
+)
+
 // EmptySeq creates a new sequence that has no elements
 func EmptySeq[T any]() Seq[T] {
 	return Seq[T]{
@@ -34,30 +39,34 @@ func NewSeqFromSlice[T any](source []T, parallelism ...int) Seq[T] {
 	return NewParallelSeq(NewSliceProducer(source), parallelism...)
 }
 
+// NewSeqFromMapKeys creates a new sequence from the keys of the given map.
+//
+// The keys are copied into a slice when the sequence is created, so changes made to the map afterwards are not seen
+// by the sequence, and the map may be modified safely while the sequence is consumed. The copy needs O(n) memory.
+// The order of the keys is not defined.
+//
+// If optional parallelism value is provided, and it is higher than 1, then the created Seq will perform
+// operations in parallel.
 func NewSeqFromMapKeys[K comparable, V any](source map[K]V, parallelism ...int) Seq[K] {
 	if len(parallelism) == 0 {
 		parallelism = []int{1}
 	}
-	keyChan := make(chan K)
-	go func() {
-		for k := range source {
-			keyChan <- k
-		}
-		close(keyChan)
-	}()
-	return NewParallelSeq(NewChannelProducer(keyChan), parallelism...)
+	keys := slices.Collect(maps.Keys(source))
+	return NewSeqFromSlice(keys, parallelism...)
 }
 
+// NewSeqFromMapValues creates a new sequence from the values of the given map.
+//
+// The values are copied into a slice when the sequence is created, so changes made to the map afterwards are not seen
+// by the sequence, and the map may be modified safely while the sequence is consumed. The copy needs O(n) memory.
+// The order of the values is not defined.
+//
+// If optional parallelism value is provided, and it is higher than 1, then the created Seq will perform
+// operations in parallel.
 func NewSeqFromMapValues[K comparable, V any](source map[K]V, parallelism ...int) Seq[V] {
 	if len(parallelism) == 0 {
 		parallelism = []int{1}
 	}
-	valChan := make(chan V)
-	go func() {
-		for _, v := range source {
-			valChan <- v
-		}
-		close(valChan)
-	}()
-	return NewParallelSeq(NewChannelProducer(valChan), parallelism...)
+	values := slices.Collect(maps.Values(source))
+	return NewSeqFromSlice(values, parallelism...)
 }
