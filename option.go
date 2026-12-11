@@ -11,7 +11,7 @@ import "fmt"
 // Option can have two states: some and none. Some contains a value while none is an Option without a value.
 // The zero value of Option is an empty Option.
 //
-// Create new Options using SomeOf() and NoneOf() functions
+// Create new Options using SomeOf() and NoneOf() functions.
 type Option[T any] struct {
 	value   T
 	present bool

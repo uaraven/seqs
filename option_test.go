@@ -82,3 +82,30 @@ func TestOptionNoneToSeq(t *testing.T) {
 
 	assert.Len(t, s, 0)
 }
+
+// Nil functions are not checked: they panic only when the branch that calls them is taken.
+func TestOption_NilFunctionArguments(t *testing.T) {
+	some, none := SomeOf(1), NoneOf[int]()
+
+	assert.Panics(t, func() { some.IfPresent(nil) })
+	assert.NotPanics(t, func() { none.IfPresent(nil) })
+
+	assert.Panics(t, func() { none.OrElseGet(nil) })
+	assert.NotPanics(t, func() { some.OrElseGet(nil) })
+
+	assert.Panics(t, func() { some.Map[string](nil) })
+	assert.NotPanics(t, func() { none.Map[string](nil) })
+
+	assert.Panics(t, func() { some.FlatMap[string](nil) })
+	assert.NotPanics(t, func() { none.FlatMap[string](nil) })
+
+	assert.Panics(t, func() { some.Apply(nil, func() {}) })
+	assert.Panics(t, func() { none.Apply(func(int) {}, nil) })
+	assert.NotPanics(t, func() { some.Apply(func(int) {}, nil) })
+	assert.NotPanics(t, func() { none.Apply(nil, func() {}) })
+
+	assert.Panics(t, func() { some.Fold(nil, func() string { return "" }) })
+	assert.Panics(t, func() { none.Fold(func(int) string { return "" }, nil) })
+	assert.NotPanics(t, func() { some.Fold(func(int) string { return "" }, nil) })
+	assert.NotPanics(t, func() { none.Fold(nil, func() string { return "" }) })
+}

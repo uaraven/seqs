@@ -170,8 +170,8 @@ Suggested order: High (1-4), then Medium (5-8), then Low (9-17).
   - **Problem:** any positive `n` spawns `n` goroutines per terminal operation. An untrusted value such as 1e9 exhausts memory. This is resource exhaustion, not a code-execution or data-exposure issue.
   - **Plan:** cap with something like `min(n, 64*runtime.NumCPU())`, or document that the value must come from trusted configuration. Decide with the maintainer.
 
-- [ ] **17. Nil function arguments on `Option` methods panic** (`option.go`)
-  - **Status:** verified still valid by running each method with nil arguments: `IfPresent`, `OrElseGet`, `Map` and `FlatMap` panic only when the branch that calls the nil function is taken. `Apply` and `Fold` take two functions and panic in both cases here, because the other function is also nil. No code change made; behaviour is unchanged from v1.
+- [x] **17. Nil function arguments on `Option` methods panic** (`option.go`)
+  - **Status:** verified still valid by running each method with nil arguments: `IfPresent`, `OrElseGet`, `Map` and `FlatMap` panic only when the branch that calls the nil function is taken. `Apply` and `Fold` take two functions and panic in both cases here, because the other function is also nil. Documented on the `Option` type; behaviour unchanged from v1. Locked in by `TestOption_NilFunctionArguments`.
   - **Problem:** `Apply`, `Fold`, `Map` and `FlatMap` panic on a nil function in the branch that is taken. This is inherited from v1.
   - **Plan:** no change needed. Document it, or add explicit nil checks if you want friendlier failures.
 
