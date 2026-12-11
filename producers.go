@@ -4,7 +4,7 @@
 package seqs
 
 import (
-	"golang.org/x/exp/constraints"
+	"cmp"
 	"sync/atomic"
 )
 
@@ -37,11 +37,11 @@ type Predicate[T any] func(value T) bool
 
 // NewSliceProducer creates a Producer that returns each value of the slice with each new invocation
 func NewSliceProducer[T any](data []T) Producer[T] {
-	var index atomic.Int32
+	var index atomic.Int64
 	index.Store(-1)
 	return func() Option[T] {
 		idx := index.Add(1)
-		if idx < int32(len(data)) {
+		if idx < int64(len(data)) {
 			return SomeOf(data[idx])
 		} else {
 			return NoneOf[T]()
@@ -53,18 +53,15 @@ func NewSliceProducer[T any](data []T) Producer[T] {
 // This producer will block if channel is not ready
 func NewChannelProducer[T any](source chan T) Producer[T] {
 	return func() Option[T] {
-		select {
-		case data, ok := <-source:
-			if !ok {
-				return NoneOf[T]()
-			} else {
-				return SomeOf(data)
-			}
+		data, ok := <-source
+		if !ok {
+			return NoneOf[T]()
 		}
+		return SomeOf(data)
 	}
 }
 
-func NewOrderedComparator[T constraints.Ordered](less func(t1, t2 T) bool) Comparator[T] {
+func NewOrderedComparator[T cmp.Ordered](less func(t1, t2 T) bool) Comparator[T] {
 	return func(t1, t2 T) int {
 		if less(t1, t2) {
 			return -1

@@ -4,97 +4,108 @@
 package seqs
 
 import (
-	"github.com/onsi/gomega"
+	"github.com/stretchr/testify/assert"
 	"strconv"
 	"testing"
 )
 
 func TestOptionApply(t *testing.T) {
-	g := gomega.NewWithT(t)
-
 	o := SomeOf(10)
 	o.Apply(func(value int) {
-		g.Expect(value).To(gomega.Equal(10))
+		assert.Equal(t, 10, value)
 	}, func() {
-		g.Fail("Should not be called")
+		assert.Fail(t, "Should not be called")
 	})
 }
 
 func TestEmptyOptionApply(t *testing.T) {
-	g := gomega.NewWithT(t)
-
 	o := NoneOf[int]()
 	o.Apply(func(value int) {
-		g.Fail("Should not be called")
+		assert.Fail(t, "Should not be called")
 	}, func() {
 	})
 }
 
-func TestApplyOption(t *testing.T) {
-	g := gomega.NewWithT(t)
-
+func TestFoldOption(t *testing.T) {
 	o := SomeOf(10)
-	r := ApplyOption[int, string](o, func(value int) string {
+	r := o.Fold(func(value int) string {
 		return strconv.Itoa(value)
 	}, func() string {
 		return "none"
 	})
-	g.Expect(r).To(gomega.Equal("10"))
+	assert.Equal(t, "10", r)
 }
 
-func TestApplyEmptyOption(t *testing.T) {
-	g := gomega.NewWithT(t)
-
+func TestFoldEmptyOption(t *testing.T) {
 	o := NoneOf[int]()
-	r := ApplyOption[int, string](o, func(value int) string {
+	r := o.Fold(func(value int) string {
 		return strconv.Itoa(value)
 	}, func() string {
 		return "none"
 	})
-	g.Expect(r).To(gomega.Equal("none"))
+	assert.Equal(t, "none", r)
 }
 
 func TestMapOptionPresent(t *testing.T) {
-	g := gomega.NewWithT(t)
-
 	o := SomeOf(10)
-	om := MapOption[int, string](o, func(t int) string {
+	om := o.Map(func(t int) string {
 		return strconv.Itoa(t)
 	})
 
-	g.Expect(om.IsPresent()).To(gomega.BeTrue())
-	g.Expect(om.Value()).To(gomega.Equal("10"))
-	g.Expect(om.OrElse("20")).To(gomega.Equal("10"))
+	assert.True(t, om.IsPresent())
+	assert.Equal(t, "10", om.Value())
+	assert.Equal(t, "10", om.OrElse("20"))
 }
 
 func TestMapOptionNone(t *testing.T) {
-	g := gomega.NewWithT(t)
-
 	o := NoneOf[int]()
-	om := MapOption[int, string](o, func(t int) string {
+	om := o.Map(func(t int) string {
 		return strconv.Itoa(t)
 	})
 
-	g.Expect(om.IsPresent()).To(gomega.BeFalse())
-	g.Expect(om.OrElse("20")).To(gomega.Equal("20"))
-	g.Expect(om.Value()).To(gomega.Equal(""))
+	assert.False(t, om.IsPresent())
+	assert.Equal(t, "20", om.OrElse("20"))
+	assert.Equal(t, "", om.Value())
 }
 
 func TestOptionSomeToSeq(t *testing.T) {
-	g := gomega.NewWithT(t)
-
 	o := SomeOf(10)
 	s := o.ToSeq().ToSlice()
 
-	g.Expect(s).To(gomega.HaveLen(1))
-	g.Expect(s).To(gomega.ContainElements(10))
+	assert.Len(t, s, 1)
+	containsAll(t, s, 10)
 }
 
 func TestOptionNoneToSeq(t *testing.T) {
-	g := gomega.NewWithT(t)
-
 	o := NoneOf[int]()
 	s := o.ToSeq().ToSlice()
 
-	g.Expect(s).To(gomega.HaveLen(0))
+	assert.Len(t, s, 0)
+}
+
+// Nil functions are not checked: they panic only when the branch that calls them is taken.
+func TestOption_NilFunctionArguments(t *testing.T) {
+	some, none := SomeOf(1), NoneOf[int]()
+
+	assert.Panics(t, func() { some.IfPresent(nil) })
+	assert.NotPanics(t, func() { none.IfPresent(nil) })
+
+	assert.Panics(t, func() { none.OrElseGet(nil) })
+	assert.NotPanics(t, func() { some.OrElseGet(nil) })
+
+	assert.Panics(t, func() { some.Map[string](nil) })
+	assert.NotPanics(t, func() { none.Map[string](nil) })
+
+	assert.Panics(t, func() { some.FlatMap[string](nil) })
+	assert.NotPanics(t, func() { none.FlatMap[string](nil) })
+
+	assert.Panics(t, func() { some.Apply(nil, func() {}) })
+	assert.Panics(t, func() { none.Apply(func(int) {}, nil) })
+	assert.NotPanics(t, func() { some.Apply(func(int) {}, nil) })
+	assert.NotPanics(t, func() { none.Apply(nil, func() {}) })
+
+	assert.Panics(t, func() { some.Fold(nil, func() string { return "" }) })
+	assert.Panics(t, func() { none.Fold(func(int) string { return "" }, nil) })
+	assert.NotPanics(t, func() { some.Fold(func(int) string { return "" }, nil) })
+	assert.NotPanics(t, func() { none.Fold(nil, func() string { return "" }) })
 }

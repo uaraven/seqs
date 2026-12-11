@@ -4,14 +4,16 @@
 package seqs
 
 import (
-	"github.com/onsi/gomega"
+	"github.com/stretchr/testify/assert"
 	"runtime"
-	"sort"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSliceFilter(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	slice := makeSlice(1000)
 
 	seq := NewSeq(NewSliceProducer(slice))
@@ -20,22 +22,19 @@ func TestSliceFilter(t *testing.T) {
 	})
 	result := nseq.ToSlice()
 
-	sort.Slice(result, func(i, j int) bool {
-		return result[i] < result[j]
-	})
+	slices.Sort(result)
 
 	expected := make([]int, 0)
-	for i := 0; i < len(slice); i++ {
+	for i := range len(slice) {
 		if i%2 == 0 {
 			expected = append(expected, i)
 		}
 	}
 
-	g.Expect(result).To(gomega.BeEquivalentTo(expected))
+	assert.EqualValues(t, expected, result)
 }
 
 func TestSliceParallelFilter(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	slice := makeSlice(1000)
 
 	seq := NewParallelSeq(NewSliceProducer(slice), 4)
@@ -44,61 +43,53 @@ func TestSliceParallelFilter(t *testing.T) {
 	})
 	result := nseq.ToSlice()
 
-	sort.Slice(result, func(i, j int) bool {
-		return result[i] < result[j]
-	})
+	slices.Sort(result)
 
 	expected := make([]int, 0)
-	for i := 0; i < len(slice); i++ {
+	for i := range len(slice) {
 		if i%2 == 0 {
 			expected = append(expected, i)
 		}
 	}
 
-	g.Expect(result).To(gomega.BeEquivalentTo(expected))
+	assert.EqualValues(t, expected, result)
 }
 
 func TestMap(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	data := makeSlice(1000)
-	seq := NewParallelSeq[int](NewSliceProducer(data), runtime.NumCPU())
-	mapped := Map[int, int](seq, func(t int) int {
+	seq := NewParallelSeq(NewSliceProducer(data), runtime.NumCPU())
+	mapped := seq.Map(func(t int) int {
 		return t * 2
 	}).ToSortedSlice(func(t1 int, t2 int) int {
 		return t1 - t2
 	})
 
 	expected := make([]int, len(data))
-	for i := 0; i < len(data); i++ {
+	for i := range len(data) {
 		expected[i] = data[i] * 2
 	}
 
-	g.Expect(mapped).To(gomega.BeEquivalentTo(expected))
+	assert.EqualValues(t, expected, mapped)
 }
 
 func TestFlatMap(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	superSlice := [][]int{
 		{0, 1, 2, 3},
 		{4, 5, 6},
 		{7, 8},
 		{9},
 	}
-	seq := NewSeq[[]int](NewSliceProducer(superSlice))
-	flatMap := FlatMap[[]int](seq, func(t []int) Seq[int] {
-		return NewSeq[int](NewSliceProducer[int](t))
+	seq := NewSeq(NewSliceProducer(superSlice))
+	flatMap := seq.FlatMap(func(t []int) Seq[int] {
+		return NewSeq(NewSliceProducer(t))
 	})
 	result := flatMap.ToSlice()
-	g.Expect(result).To(gomega.BeEquivalentTo([]int{
+	assert.EqualValues(t, []int{
 		0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-	}))
+	}, result)
 }
 
 func TestFlatMapWithNilMap(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	superSlice := [][]int{
 		{0, 1, 2, 3},
 		{4, 5, 6},
@@ -106,43 +97,39 @@ func TestFlatMapWithNilMap(t *testing.T) {
 		{},
 		{9},
 	}
-	seq := NewSeq[[]int](NewSliceProducer(superSlice))
-	flatMap := FlatMap[[]int](seq, func(t []int) Seq[int] {
+	seq := NewSeq(NewSliceProducer(superSlice))
+	flatMap := seq.FlatMap(func(t []int) Seq[int] {
 		if len(t) == 0 {
-			return nil
+			return Seq[int]{}
 		}
-		return NewSeq[int](NewSliceProducer[int](t))
+		return NewSeq(NewSliceProducer(t))
 	})
 	result := flatMap.ToSlice()
-	g.Expect(result).To(gomega.BeEquivalentTo([]int{
+	assert.EqualValues(t, []int{
 		0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-	}))
+	}, result)
 }
 
 func TestParallelFlatMap(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	superSlice := [][]int{
 		{0, 1, 2, 3},
 		{4, 5, 6},
 		{7, 8},
 		{9},
 	}
-	seq := NewParallelSeq[[]int](NewSliceProducer(superSlice), 4)
-	flatMap := FlatMap[[]int](seq, func(t []int) Seq[int] {
-		return NewSeq[int](NewSliceProducer[int](t))
+	seq := NewParallelSeq(NewSliceProducer(superSlice), 4)
+	flatMap := seq.FlatMap(func(t []int) Seq[int] {
+		return NewSeq(NewSliceProducer(t))
 	})
 	result := flatMap.ToSortedSlice(func(t1 int, t2 int) int {
 		return t1 - t2
 	})
-	g.Expect(result).To(gomega.BeEquivalentTo([]int{
+	assert.EqualValues(t, []int{
 		0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-	}))
+	}, result)
 }
 
 func TestParallelFlatMapWithNilMap(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	superSlice := [][]int{
 		{0, 1, 2, 3},
 		{4, 5, 6},
@@ -150,55 +137,52 @@ func TestParallelFlatMapWithNilMap(t *testing.T) {
 		{},
 		{9},
 	}
-	seq := NewParallelSeq[[]int](NewSliceProducer(superSlice), 4)
-	flatMap := FlatMap[[]int](seq, func(t []int) Seq[int] {
+	seq := NewParallelSeq(NewSliceProducer(superSlice), 4)
+	flatMap := seq.FlatMap(func(t []int) Seq[int] {
 		if len(t) == 0 {
-			return nil
+			return Seq[int]{}
 		}
-		return NewSeq[int](NewSliceProducer[int](t))
+		return NewSeq(NewSliceProducer(t))
 	})
 	result := flatMap.ToSortedSlice(func(t1 int, t2 int) int {
 		return t1 - t2
 	})
-	g.Expect(result).To(gomega.BeEquivalentTo([]int{
+	assert.EqualValues(t, []int{
 		0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-	}))
+	}, result)
 }
 
 func TestProducerSeq_First(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	slice := makeSlice(5)
 	seq := NewParallelSeq(NewSliceProducer(slice), 4)
 	v := seq.First()
-	g.Expect(v.IsPresent()).To(gomega.BeTrue())
-	g.Expect(v.Value()).To(gomega.Equal(0))
+	assert.True(t, v.IsPresent())
+	assert.Equal(t, 0, v.Value())
 	slice = makeSlice(0)
 	seq = NewParallelSeq(NewSliceProducer(slice), 4)
 	v = seq.First()
-	g.Expect(v.IsPresent()).To(gomega.BeFalse())
+	assert.False(t, v.IsPresent())
 }
 
 func TestProducerSeq_Rest(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	slice := makeSlice(5)
 	seq := NewParallelSeq(NewSliceProducer(slice), 4)
 	v := seq.Rest().ToSlice()
-	g.Expect(v).To(gomega.ContainElements(1, 2, 3, 4))
+	containsAll(t, v, 1, 2, 3, 4)
 	slice = makeSlice(0)
 	seq = NewParallelSeq(NewSliceProducer(slice), 4)
 	v = seq.Rest().ToSlice()
-	g.Expect(v).To(gomega.HaveLen(0))
+	assert.Len(t, v, 0)
 }
 
 func TestProducerSeq_Reduce(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	slice := makeSlice(5)
 	seq := NewParallelSeq(NewSliceProducer(slice), 4)
 	v := seq.Reduce(func(a int, b int) int {
 		return a + b
 	})
 
-	g.Expect(v).To(gomega.Equal(10))
+	assert.Equal(t, 10, v)
 
 	slice = makeSlice(51)
 	seq = NewParallelSeq(NewSliceProducer(slice), 4)
@@ -206,22 +190,20 @@ func TestProducerSeq_Reduce(t *testing.T) {
 		return a + b
 	})
 
-	g.Expect(v).To(gomega.Equal(1275))
+	assert.Equal(t, 1275, v)
 }
 
 func TestProducerSeq_Accumulate(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	slice := []string{"a", "bb", "ccc", "dddd", "eeeee"}
 	seq := NewSeqFromSlice(slice, 4)
-	v := Accumulate[string, int](seq, 0, func(a int, b string) int {
+	v := seq.Accumulate(0, func(a int, b string) int {
 		return a + len(b)
 	})
 
-	g.Expect(v).To(gomega.Equal(15))
+	assert.Equal(t, 15, v)
 }
 
 func TestProducerSeq_ReduceWithChannelProducer(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	slice := makeSlice(51)
 	src := make(chan int)
 	seq := NewParallelSeq(NewChannelProducer(src), 4)
@@ -237,11 +219,10 @@ func TestProducerSeq_ReduceWithChannelProducer(t *testing.T) {
 		return a + b
 	})
 
-	g.Expect(v).To(gomega.Equal(1275))
+	assert.Equal(t, 1275, v)
 }
 
 func TestNewSeqFromMapKeys(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	src := map[int]string{
 		4: "four",
 		2: "two",
@@ -249,12 +230,11 @@ func TestNewSeqFromMapKeys(t *testing.T) {
 		3: "three",
 	}
 	keys := NewSeqFromMapKeys(src).ToSlice()
-	g.Expect(keys).To(gomega.HaveLen(4))
-	g.Expect(keys).To(gomega.ContainElements(1, 2, 3, 4))
+	assert.Len(t, keys, 4)
+	containsAll(t, keys, 1, 2, 3, 4)
 }
 
 func TestNewSeqFromMapValues(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	src := map[int]string{
 		4: "four",
 		2: "two",
@@ -262,29 +242,25 @@ func TestNewSeqFromMapValues(t *testing.T) {
 		3: "three",
 	}
 	vals := NewSeqFromMapValues(src).ToSlice()
-	g.Expect(vals).To(gomega.HaveLen(4))
-	g.Expect(vals).To(gomega.ContainElements("one", "two", "three", "four"))
+	assert.Len(t, vals, 4)
+	containsAll(t, vals, "one", "two", "three", "four")
 }
 
 func TestProducerSeq_Count(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	slice := makeSlice(51)
 	seq := NewParallelSeq(NewSliceProducer(slice), 4)
 	v := seq.Count()
 
-	g.Expect(v).To(gomega.Equal(int64(51)))
+	assert.Equal(t, int64(51), v)
 }
 
 func TestEmptySeq(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	r := EmptySeq[int]().ToSlice()
 
-	g.Expect(r).To(gomega.HaveLen(0))
+	assert.Len(t, r, 0)
 }
 
 func TestProducerSeq_Peek(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	src := SeqOf(1, 2, 3, 4, 5)
 	dst := make([]int, 0)
 
@@ -292,86 +268,173 @@ func TestProducerSeq_Peek(t *testing.T) {
 		dst = append(dst, value)
 	}).Count()
 
-	g.Expect(dst).To(gomega.HaveLen(5))
-	g.Expect(dst).To(gomega.ContainElements(1, 2, 3, 4, 5))
+	assert.Len(t, dst, 5)
+	containsAll(t, dst, 1, 2, 3, 4, 5)
 }
 
 func TestProducerSeq_Take(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	res1 := SeqOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10).Take(4).ToSlice()
-	g.Expect(res1).To(gomega.ContainElements(1, 2, 3, 4))
+	containsAll(t, res1, 1, 2, 3, 4)
 
 	res2 := SeqOf(1, 2, 3, 4).Take(6).ToSlice()
-	g.Expect(res2).To(gomega.ContainElements(1, 2, 3, 4))
+	containsAll(t, res2, 1, 2, 3, 4)
+}
+
+// Regression test: Take read its counter non-atomically and checked and incremented it in two steps,
+// so concurrent workers could pass the check together and return more than count elements (and `go test -race` flags it).
+func TestProducerSeq_TakeParallelExactCount(t *testing.T) {
+	for _, parallelism := range []int{2, 4, 8, 32} {
+		for _, take := range []int64{1, 5, 10, 100} {
+			for range 100 {
+				runWithTimeout(t, func() {
+					res := NewSeqFromSlice(makeSlice(1000), parallelism).Take(take).ToSlice()
+					assert.EqualValues(t, take, len(res), "parallelism=%d take=%d", parallelism, take)
+				})
+			}
+		}
+	}
+}
+
+// Calls Next from many goroutines released at the same time, which makes the check-then-increment window visible.
+func TestProducerSeq_TakeConcurrentNextNeverExceedsCount(t *testing.T) {
+	const workers = 64
+	const take = 10
+	for range 300 {
+		var received atomic.Int64
+		seq := NewSeqFromSlice(makeSlice(100000), workers).Take(take)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if seq.Next().IsPresent() {
+					received.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		assert.EqualValues(t, take, received.Load(), "Take(%d) must return exactly %d elements", take, take)
+	}
+}
+
+func TestProducerSeq_TakeKeepsReturningNoneAfterCount(t *testing.T) {
+	seq := SeqOf(1, 2, 3, 4, 5).Take(2)
+	assert.True(t, seq.Next().IsPresent())
+	assert.True(t, seq.Next().IsPresent())
+	for range 10 {
+		assert.False(t, seq.Next().IsPresent())
+	}
+}
+
+func TestProducerSeq_TakeEdgeCases(t *testing.T) {
+	assert.Empty(t, SeqOf(1, 2, 3).Take(0).ToSlice())
+	assert.Empty(t, SeqOf(1, 2, 3).Take(-1).ToSlice())
+	assert.Equal(t, []int{1, 2, 3}, SeqOf(1, 2, 3).Take(10).ToSlice())
+	assert.Empty(t, Seq[int]{}.Take(3).ToSlice())
+	assert.Equal(t, []int{1, 2}, SeqOf(1, 2, 3, 4).Take(2).ToSlice())
 }
 
 func TestProducerSeq_Skip(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	res1 := SeqOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10).Skip(4).ToSlice()
-	g.Expect(res1).To(gomega.ContainElements(5, 6, 7, 8, 9, 10))
+	containsAll(t, res1, 5, 6, 7, 8, 9, 10)
 
 	res2 := SeqOf(1, 2, 3, 4).Skip(6).ToSlice()
-	g.Expect(res2).To(gomega.HaveLen(0))
+	assert.Len(t, res2, 0)
 
 	res3 := SeqOf(1, 2, 3, 4).Skip(4).ToSlice()
-	g.Expect(res3).To(gomega.HaveLen(0))
+	assert.Len(t, res3, 0)
+}
+
+// Regression test: in parallel mode Skip used to flag skipping as done before it finished, so workers returned
+// elements that should have been skipped, and the result length was wrong.
+func TestProducerSeq_SkipParallelCount(t *testing.T) {
+	const size = 1000
+	for _, parallelism := range []int{1, 2, 4, 8, 32} {
+		for _, skip := range []int64{0, 1, 2, 5, 500, 999, 1000, 2000} {
+			want := max(int64(size)-skip, 0)
+			for range 10 {
+				runWithTimeout(t, func() {
+					res := NewSeqFromSlice(makeSlice(size), parallelism).Skip(skip).ToSlice()
+					assert.EqualValues(t, want, len(res), "parallelism=%d skip=%d", parallelism, skip)
+					// every source element is returned at most once
+					seen := make(map[int]bool, len(res))
+					for _, v := range res {
+						assert.False(t, seen[v], "duplicate %d, parallelism=%d skip=%d", v, parallelism, skip)
+						seen[v] = true
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestProducerSeq_SkipParallelCountOperation(t *testing.T) {
+	for _, parallelism := range []int{1, 4, 8} {
+		runWithTimeout(t, func() {
+			assert.EqualValues(t, 500, NewSeqFromSlice(makeSlice(1000), parallelism).Skip(500).Count())
+		})
+	}
+}
+
+// A sequential Seq must skip exactly the first N elements, in order.
+func TestProducerSeq_SkipSequentialOrder(t *testing.T) {
+	assert.Equal(t, []int{1, 2, 3, 4}, SeqOf(0, 1, 2, 3, 4).Skip(1).ToSlice())
+	assert.Equal(t, []int{5, 6, 7, 8, 9}, SeqOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9).Skip(5).ToSlice())
+	assert.Equal(t, []int{0, 1, 2}, SeqOf(0, 1, 2).Skip(0).ToSlice())
+	assert.Empty(t, SeqOf(0, 1, 2).Skip(3).ToSlice())
+	assert.Empty(t, Seq[int]{}.Skip(2).ToSlice())
 }
 
 func TestProducerSeq_Ordered(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	src := NewSeqFromSlice([]int{10, 2, 5, 9, 3, 7, 6, 8, 4, 1}, 4)
 	res := src.Ordered(func(t1 int, t2 int) int {
 		return t1 - t2
 	}).ToSlice()
 
-	g.Expect(res).To(gomega.Equal([]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}))
+	assert.Equal(t, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, res)
 }
 
 func TestProducerSeq_Parallel(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	slice := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 	src := NewSeqFromSlice(slice)
 
-	g.Expect(src.ToSlice()).To(gomega.Equal(slice))
+	assert.Equal(t, slice, src.ToSlice())
 
 	psrc := src.Parallel(4)
 
-	g.Expect(psrc.ToSlice()).ToNot(gomega.Equal(slice))
-	g.Expect(psrc.Parallelism()).To(gomega.Equal(4))
+	assert.NotEqual(t, slice, psrc.ToSlice())
+	assert.Equal(t, 4, psrc.Parallelism())
 }
 
 func TestProducerSeq_Sequential(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-
 	slice := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 	src := NewSeqFromSlice(slice, 4)
 
 	ssrc := src.Sequential()
-	g.Expect(ssrc.ToSlice()).To(gomega.ContainElements(slice))
-	g.Expect(ssrc.Parallelism()).To(gomega.Equal(1))
+	assert.Subset(t, ssrc.ToSlice(), slice)
+	assert.Equal(t, 1, ssrc.Parallelism())
 }
 
 func TestToMultiMap(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	seq := NewSeqFromSlice([]string{"a", "bb", "ccc", "dddd", "eeeee", "ffff", "ggg", "hh", "i"}, 2)
-	result := ToMultiMap[int, string, string](seq, func(e string) int { return len(e) }, func(e string) string { return e })
+	result := seq.ToMultiMap(func(e string) int { return len(e) }, func(e string) string { return e })
 
-	g.Expect(result).To(gomega.HaveLen(5))
-	g.Expect(result[1]).To(gomega.ContainElements([]string{"a", "i"}))
-	g.Expect(result[2]).To(gomega.ContainElements([]string{"bb", "hh"}))
-	g.Expect(result[3]).To(gomega.ContainElements([]string{"ccc", "ggg"}))
-	g.Expect(result[4]).To(gomega.ContainElements([]string{"dddd", "ffff"}))
-	g.Expect(result[5]).To(gomega.ContainElements([]string{"eeeee"}))
+	assert.Len(t, result, 5)
+	assert.Subset(t, result[1], []string{"a", "i"})
+	assert.Subset(t, result[2], []string{"bb", "hh"})
+	assert.Subset(t, result[3], []string{"ccc", "ggg"})
+	assert.Subset(t, result[4], []string{"dddd", "ffff"})
+	assert.Subset(t, result[5], []string{"eeeee"})
 }
 
 func TestToMap(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	seq := NewSeqFromSlice([]string{"a", "bb", "ccc", "dddd", "eeeee", "ffff", "ggg", "hh", "i"}, 4)
-	result := ToMap[int, string, string](seq,
+	result := seq.ToMap(
 		func(e string) int { return len(e) },
 		func(e string) string { return e },
 		func(k int, v1 string, v2 string) string {
@@ -382,50 +445,103 @@ func TestToMap(t *testing.T) {
 			}
 		})
 
-	g.Expect(result).To(gomega.BeEquivalentTo(map[int]string{
+	assert.EqualValues(t, map[int]string{
 		1: "a",
 		2: "bb",
 		3: "ccc",
 		4: "dddd",
 		5: "eeeee",
-	}))
+	}, result)
 }
 
 func TestProducerSeq_AnyMatch(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	seq := NewSeqFromSlice([]string{"a", "bb", "ccc", "dddd", "eeeee", "ffff", "ggg", "hh", "i"}, 4)
 
 	result := seq.AnyMatch(func(value string) bool {
 		return value == "ggg"
 	})
-	g.Expect(result).To(gomega.BeTrue())
+	assert.True(t, result)
 
 	seq = NewSeqFromSlice([]string{"a", "bb", "ccc", "dddd", "eeeee", "ffff", "ggg", "hh", "i"}, 4)
 	result = seq.AnyMatch(func(value string) bool {
 		return value == "xyz"
 	})
-	g.Expect(result).To(gomega.BeFalse())
+	assert.False(t, result)
 }
 
 func TestProducerSeq_AllMatch(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
 	seq := NewSeqFromSlice(makeSlice(100), 4)
 
 	result := seq.AllMatch(func(value int) bool {
 		return value < 1000
 	})
-	g.Expect(result).To(gomega.BeTrue())
+	assert.True(t, result)
 
 	seq = NewSeqFromSlice(makeSlice(100), 4)
 	result = seq.AllMatch(func(value int) bool {
 		return value != 50
 	})
-	g.Expect(result).To(gomega.BeFalse())
+	assert.False(t, result)
+}
+
+// runWithTimeout fails the test if f does not return in time. It guards against deadlocks.
+func runWithTimeout(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("operation did not complete in time: deadlock")
+	}
+}
+
+// Regression test: with parallelism > 1, several workers matching used to block forever on an unbuffered channel.
+func TestProducerSeq_AnyMatchParallelNoDeadlock(t *testing.T) {
+	data := makeSlice(100)
+	for _, parallelism := range []int{1, 2, 4, 8, 32} {
+		for range 50 {
+			runWithTimeout(t, func() {
+				// every element matches, so every worker finds a match
+				assert.True(t, NewSeqFromSlice(data, parallelism).AnyMatch(func(int) bool { return true }))
+				assert.False(t, NewSeqFromSlice(data, parallelism).AnyMatch(func(int) bool { return false }))
+				assert.True(t, NewSeqFromSlice(data, parallelism).AnyMatch(func(v int) bool { return v == 99 }))
+			})
+		}
+	}
+}
+
+// Regression test: AllMatch is built on AnyMatch and used to hang when two or more elements failed the test.
+func TestProducerSeq_AllMatchParallelNoDeadlock(t *testing.T) {
+	data := makeSlice(100)
+	for _, parallelism := range []int{1, 2, 4, 8, 32} {
+		for range 50 {
+			runWithTimeout(t, func() {
+				// many elements fail the test
+				assert.False(t, NewSeqFromSlice(data, parallelism).AllMatch(func(v int) bool { return v%2 == 0 }))
+				assert.False(t, NewSeqFromSlice(data, parallelism).AllMatch(func(int) bool { return false }))
+				assert.True(t, NewSeqFromSlice(data, parallelism).AllMatch(func(v int) bool { return v >= 0 }))
+			})
+		}
+	}
+}
+
+func TestProducerSeq_AnyAllMatchEmpty(t *testing.T) {
+	for _, parallelism := range []int{1, 4} {
+		runWithTimeout(t, func() {
+			assert.False(t, NewSeqFromSlice([]int{}, parallelism).AnyMatch(func(int) bool { return true }))
+			assert.True(t, NewSeqFromSlice([]int{}, parallelism).AllMatch(func(int) bool { return false }))
+		})
+	}
+	assert.False(t, Seq[int]{}.AnyMatch(func(int) bool { return true }))
 }
 
 func makeSlice(n int) []int {
 	slice := make([]int, n)
-	for i := 0; i < len(slice); i++ {
+	for i := range len(slice) {
 		slice[i] = i
 	}
 	return slice
@@ -436,9 +552,9 @@ func makeSlice(n int) []int {
 //		micros := int64(0)
 //
 //		data := makeSlice(10000)
-//		for i := 0; i < 10; i++ {
+//		for i := range 10 {
 //			start := time.Now()
-//			seq := NewSeq[int](NewSliceProducer(data))
+//			seq := NewSeq(NewSliceProducer(data))
 //			Map[int, int](seq, func(t int) int {
 //				time.Sleep(time.Microsecond)
 //				return t * 2
@@ -454,9 +570,9 @@ func makeSlice(n int) []int {
 //		micros := int64(0)
 //
 //		data := makeSlice(10000)
-//		for i := 0; i < 10; i++ {
+//		for i := range 10 {
 //			start := time.Now()
-//			seq := NewParallelSeq[int](NewSliceProducer(data), 4)
+//			seq := NewParallelSeq(NewSliceProducer(data), 4)
 //			Map[int, int](seq, func(t int) int {
 //				time.Sleep(time.Microsecond)
 //				return t * 2
@@ -471,3 +587,83 @@ func makeSlice(n int) []int {
 //	testSequential()
 //	testParallel()
 // }
+
+func TestParallelMap_LazyStart(t *testing.T) {
+	var calls atomic.Int64
+	s := NewSeqFromSlice([]int{1, 2, 3, 4}, 4)
+	m := s.Map(func(i int) int { calls.Add(1); return i })
+	f := NewSeqFromSlice([]int{1, 2}, 4).FlatMap(func(i int) Seq[int] { calls.Add(1); return NewSeqFromSlice([]int{i}, 1) })
+	time.Sleep(50 * time.Millisecond)
+	if calls.Load() != 0 {
+		t.Fatalf("mapper called before first Next: %d", calls.Load())
+	}
+	m.Next()
+	f.Next()
+}
+
+func TestParallelMap_AbandonedDoesNotLeak(t *testing.T) {
+	before := runtime.NumGoroutine()
+	for i := 0; i < 20; i++ {
+		data := make([]int, 1000)
+		NewSeqFromSlice(data, 8).Map(func(i int) int { return i }).Next()
+		NewSeqFromSlice(data, 8).FlatMap(func(i int) Seq[int] { return NewSeqFromSlice([]int{i, i}, 1) }).Next()
+	}
+	for i := 0; i < 100; i++ {
+		runtime.GC()
+		time.Sleep(20 * time.Millisecond)
+		if runtime.NumGoroutine() <= before+2 {
+			return
+		}
+	}
+	t.Fatalf("goroutines leaked: before=%d after=%d", before, runtime.NumGoroutine())
+}
+
+// Regression test: NewParallelSeq used to write the clamped value back into the caller's variadic slice.
+func TestNewParallelSeq_DoesNotMutateCallerSlice(t *testing.T) {
+	for _, in := range []int{0, -5, 1, 4} {
+		args := []int{in}
+		seq := NewParallelSeq(NewSliceProducer(makeSlice(3)), args...)
+		assert.Equal(t, []int{in}, args, "argument %d was modified", in)
+		assert.Equal(t, max(in, 1), seq.Parallelism())
+	}
+}
+
+func TestNewParallelSeq_DefaultAndExtraArguments(t *testing.T) {
+	assert.Equal(t, runtime.NumCPU(), NewParallelSeq(NewSliceProducer(makeSlice(3))).Parallelism())
+	args := []int{0, 7}
+	seq := NewParallelSeq(NewSliceProducer(makeSlice(3)), args...)
+	assert.Equal(t, 1, seq.Parallelism())
+	assert.Equal(t, []int{0, 7}, args)
+}
+
+func TestParallelAndNewSeqFromSlice_DoNotMutateCallerSlice(t *testing.T) {
+	args := []int{-3}
+	assert.Equal(t, 1, NewSeqFromSlice(makeSlice(3), args...).Parallelism())
+	assert.Equal(t, 1, SeqOf(1, 2, 3).Parallel(args...).Parallelism())
+	assert.Equal(t, []int{-3}, args)
+}
+
+func TestParallelism_CappedPerCPU(t *testing.T) {
+	limit := MaxGoroutinesFactor * runtime.NumCPU()
+	huge := 1_000_000_000
+
+	assert.Equal(t, limit, NewParallelSeq(NewSliceProducer([]int{1}), huge).Parallelism())
+	assert.Equal(t, limit, NewSeqFromSlice([]int{1}, huge).Parallelism())
+	assert.Equal(t, limit, NewSeqFromSlice([]int{1}).Parallel(huge).Parallelism())
+	assert.Equal(t, limit, NewSeqFromSlice([]int{1}, limit+1).Parallelism())
+	assert.Equal(t, limit, NewSeqFromSlice([]int{1}, limit).Parallelism())
+	assert.Equal(t, 1, NewSeqFromSlice([]int{1}, -5).Parallelism())
+	assert.Equal(t, 3, NewSeqFromSlice([]int{1}, 3).Parallelism())
+}
+
+func TestParallelism_HugeValueStillWorks(t *testing.T) {
+	src := make([]int, 1000)
+	for i := range src {
+		src[i] = i
+	}
+	before := runtime.NumGoroutine()
+	var n atomic.Int64
+	NewSeqFromSlice(src, 1_000_000_000).ForEach(func(int) { n.Add(1) })
+	assert.Equal(t, int64(1000), n.Load())
+	assert.LessOrEqual(t, runtime.NumGoroutine(), before+2)
+}
